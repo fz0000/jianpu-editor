@@ -21,11 +21,14 @@ import {
   serializeScore,
 } from './io/json';
 import { exportScoreToMidi } from './midi/export';
+import { exportScoreToMusicXml } from './musicxml/export';
+import { readMusicXmlBytes } from './musicxml/mxl';
 import { emptyScore, twinkleScore } from './samples';
 import { NoteEditor } from './ui/editor';
 import { openHelpDialog } from './ui/helpDialog';
 import { openImportDialog } from './ui/importDialog';
 import { MetaPanel } from './ui/metaPanel';
+import { openMusicXmlDialog } from './ui/musicxmlDialog';
 import { ScoreView } from './ui/scoreView';
 import { dispatchEditKey, type EditKeyHandlers } from './ui/shortcuts';
 import { Toolbar, type ToolbarState } from './ui/toolbar';
@@ -51,6 +54,7 @@ class App {
   private readonly statusInfo = $('status-info');
   private readonly dialogLayer = $('dialog-layer');
   private readonly midiInput = $('file-midi') as HTMLInputElement;
+  private readonly musicXmlInput = $('file-musicxml') as HTMLInputElement;
   private readonly jsonInput = $('file-json') as HTMLInputElement;
   private currentDuration: Duration = 4;
   private renderQueued = false;
@@ -425,6 +429,8 @@ class App {
   private bindTopBar(): void {
     $('btn-import-midi').addEventListener('click', () => this.midiInput.click());
     $('btn-export-midi').addEventListener('click', () => this.exportMidi());
+    $('btn-import-musicxml').addEventListener('click', () => this.musicXmlInput.click());
+    $('btn-export-musicxml').addEventListener('click', () => this.exportMusicXml());
     $('btn-open-json').addEventListener('click', () => this.jsonInput.click());
     $('btn-save-json').addEventListener('click', () => this.exportJson());
     $('btn-export-svg').addEventListener('click', () => this.exportSvg());
@@ -442,6 +448,25 @@ class App {
         });
       });
       this.midiInput.value = '';
+    });
+
+    this.musicXmlInput.addEventListener('change', () => {
+      const file = this.musicXmlInput.files?.[0];
+      if (!file) return;
+      const title = file.name.replace(/\.[^.]+$/, '');
+      // .mxl 要先解压（异步），纯 .musicxml / .xml 直接按编码声明解码
+      file
+        .arrayBuffer()
+        .then((data) => readMusicXmlBytes(data))
+        .then((text) => {
+          openMusicXmlDialog(this.dialogLayer, text, title, (score) => {
+            this.store.replaceScore(score, 'import');
+          });
+        })
+        .catch((error: unknown) => {
+          toast(error instanceof Error ? error.message : 'MusicXML 读取失败', 'error', 6000);
+        });
+      this.musicXmlInput.value = '';
     });
 
     this.jsonInput.addEventListener('change', () => {
@@ -466,6 +491,18 @@ class App {
       toast(`已导出 MIDI（${noteCount} 个音符）`);
     } catch (error) {
       toast(error instanceof Error ? error.message : '导出 MIDI 失败', 'error', 6000);
+    }
+  }
+
+  /** 导出 MusicXML（未压缩的 .musicxml），给 MuseScore 等打谱软件打开 */
+  private exportMusicXml(): void {
+    try {
+      const score = this.store.getScore();
+      const { xml, measureCount, noteCount } = exportScoreToMusicXml(score);
+      downloadText(xml, safeFilename(score.meta.title, 'musicxml'), 'application/vnd.recordare.musicxml+xml');
+      toast(`已导出 MusicXML（${measureCount} 小节、${noteCount} 个音符）`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '导出 MusicXML 失败', 'error', 6000);
     }
   }
 

@@ -16,6 +16,8 @@
         <div class="topbar-actions">
           <button type="button" class="btn" id="btn-import-midi">导入 MIDI</button>
           <button type="button" class="btn" id="btn-export-midi">导出 MIDI</button>
+          <button type="button" class="btn" id="btn-import-musicxml">导入 MusicXML</button>
+          <button type="button" class="btn" id="btn-export-musicxml">导出 MusicXML</button>
           <button type="button" class="btn" id="btn-open-json">打开 JSON</button>
           <button type="button" class="btn" id="btn-save-json">保存 JSON</button>
           <button type="button" class="btn" id="btn-export-svg">导出 SVG</button>
@@ -43,6 +45,7 @@
     </div>
 
     <input type="file" id="file-midi" accept=".mid,.midi" hidden />
+    <input type="file" id="file-musicxml" accept=".musicxml,.xml,.mxl" hidden />
     <input type="file" id="file-json" accept=".json,application/json" hidden />
 
     <div class="dialog-layer" id="dialog-layer" hidden></div>
