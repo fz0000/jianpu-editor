@@ -16,7 +16,7 @@
 测试环境是 `node`（见 `vitest.config.ts`），**没有 DOM**。依赖 `document` / `window` 的代码
 （`src/core/render.ts`、`src/io/export-image.ts`、`src/ui/*`、`src/main.ts`）无法在现有套件里直接测；
 `core/layout.ts`（`layoutScore(score, containerWidth)` 纯计算）、`src/core/jianpu-text.ts`、`midi/`、`io/json.ts`、
-`core/model.ts`、`core/spelling.ts`、`core/tie-compact.ts`、`core/rest-compact.ts` 是纯逻辑，可直接测。
+`core/model.ts`、`core/spelling.ts`、`core/tie-compact.ts`、`core/rest-compact.ts`、`musicxml/` 是纯逻辑，可直接测。
 
 ## 架构（数据流）
 
@@ -61,6 +61,29 @@
    （网格 1/16 + 阈值 1/16，等于不合并）也能出干净谱面；想保留短音原样就把网格选细一档
    （网格比音长更细就不算零时长音）。见 `tests/quantize.test.ts`、`tests/midi-lyric.test.ts`。
 
+
+4b. MusicXML 导入（`src/musicxml/`，顶栏「导入 MusicXML」→ `ui/musicxmlDialog.ts`）：`mxl.ts` 的
+   `readMusicXmlBytes` 认 zip 头走 `.mxl`（中央目录 → `META-INF/container.xml` → `DecompressionStream('deflate-raw')`），
+   否则按 BOM / XML 声明解码 → `xml.ts` 的 `parseXml`（自写，**不用 `DOMParser`**：测试跑在 node）→
+   `import.ts` 的 `analyzeMusicXml` / `buildScoreFromMusicXml(root, opts)` 返回 `{ score, warnings }`。
+   一个 `<measure>` = 一个 `Bar`，时间轴照 `<duration>` / `<backup>` / `<forward>` 走，换算成拍后按
+   `MUSICXML_GRID`（32 分）取整**绝对位置**而不是时值（相邻音取整后仍首尾相接，误差不累积）。
+   只取选中声部第 1 谱表上第一个出现的 voice；和弦取最高音；倚音 / cue / 无音高跳过；移调乐器按 `<transpose>`
+   换成实际音高，调号用 `concertFifths` 换算；1= 用 `fifthsToTonic`（小调同调号 = 关系大调）。
+   音级由 `pitch.ts` 的 `spellMidi` 按**写出的音名字母**相对调主字母数度数（升 6 / 降 7 照乐谱写），
+   差超过一个半音（重升降）才退回 `pitchToMapping`。八度基准同样是 `tonicMidiBase(tonic, 4)`。
+   丢掉 / 改动的内容（和弦、其它声部、倚音、弱起补休止、转调 / 变拍 / 变速、跳房子、D.C.、八度钳制……）
+   一律进 `warnings` 给对话框逐条列出，导入后同样跑 `compactTieChains` + `compactRestRuns`。
+   **坑**：① 三连音（3:2）按**记号时值** + `triplet` 写入——模型的三连音只是显示记号，所以含三连音的小节
+   `barBeatLength` 会大于拍号（与编辑器里手工标三连音一致，真三连音计时是计划里的第三阶段）；非 3:2 连音按实际时值近似。
+   ② 不要用 `tonicFromSharps` 换算 7 个升号：`SHARP_KEYS` 只有 0–6，7 会落空退回 C（MIDI 导入仍在用它）。
+   ③ `Math.round` 会给出 `-0`，`toEqual` 区分 `-0` 与 `0`，八度要 `+ 0`。
+   ④ `readDocument` 按 XML 根元素 `WeakMap` 缓存读出的声部（对话框每改一项就重建预览，大总谱全量重读要上百毫秒），
+   所以 `BarBuilder` **不能改写** `RawPart` / `RawNote`，要改先拷贝。
+   ⑤ 行中间的 `|:` 只能靠**前一小节**的 `right = 'repeat-start'` 画出来（`layout.ts` 只在行首画小节的左侧反复线），
+   所以导入时两边都写。⑥ `DecompressionStream` 写入不能先 `await` 再读，背压会死锁。
+   见 `tests/musicxml-import.test.ts`（XML 解析 / 17 个调音高往返 / 时值 / 连音线 / 圆滑线 / 歌词段 / 和弦与声部 /
+   弱起 / 移调乐器 / 三连音 / 反复 / 页眉速度 / timewise / 测试里现造的 `.mxl`）与 `tests/musicxml-dialog-dom.test.ts`。
 
 5. 导出：`io/json.ts`（工程文件 + 下载 + localStorage）、`midi/export.ts`、`core/jianpu-text.ts`（文本）、
    `core/render.ts`（SVG 字符串）、`io/export-image.ts`（PNG）。打印走浏览器（`@media print` 在 `src/styles.css`）。
@@ -273,11 +296,12 @@
 
 - `src/core/` 模型（`model.ts`）、历史（`history.ts`）、文档存储与光标（`document.ts`，`CursorState` 在 `score` 上）、时值拼写（`spelling.ts`）、连音线合并（`tie-compact.ts`）、休止符合并（`rest-compact.ts`）、简谱文本（`jianpu-text.ts`）、排版（`layout.ts`）、渲染（`render.ts`）、度量（`metrics.ts`）、常量（`constants.ts`）
 - `src/midi/` `smf.ts` 解析 Standard MIDI File、`import.ts` 转谱、`quantize.ts` 量化、`export.ts` 写 MIDI
+- `src/musicxml/` `xml.ts` XML 解析与字节解码、`mxl.ts` 读 `.mxl`、`pitch.ts` 音名 ↔ 简谱音级、`import.ts` 转谱（导出未实现）
 - `src/io/` `json.ts` 工程文件 + 下载 + localStorage、`export-image.ts` PNG
 - `src/audio/` `player.ts` Web Audio 播放与逐音高亮
-- `src/ui/` `toolbar` `transport` `metaPanel` `scoreView` `editor` `importDialog` `transposeDialog` `helpDialog` `dialog` `toast` `shortcuts`
+- `src/ui/` `toolbar` `transport` `metaPanel` `scoreView` `editor` `importDialog` `musicxmlDialog` `transposeDialog` `helpDialog` `dialog` `toast` `shortcuts`
 - `src/samples.ts` 内置示例谱；`src/main.ts` 应用装配
-- `tests/` Vitest 用例（440 个，全部本地可跑，不依赖任何外部样本文件）；字号缩放见 `tests/font-size.test.ts`（档位表 / 排版 / JSON）与 `tests/font-size-dom.test.ts`（渲染尺寸 / 面板 / 工具栏 / 快捷键，happy-dom）；页眉（歌曲信息）排版见 `tests/header.test.ts`（纯计算：居中 / 左右栏 / 侧栏下移 / 页眉带高度）；MIDI 歌词见 `tests/midi-lyric.test.ts`（UTF-8 / GBK 解码、tick 落位、round-trip、导入带歌词与导出写回）；导入的八度基准见 `tests/midi-octave.test.ts`（导入基准 == 播放 / 导出 / 移调的 C4–B4 窗口基准）；连音线 / 休止符合并见 `tests/tie-compact.test.ts`、`tests/rest-compact.test.ts`（合成谱面 + 小节拍数守恒）；全曲移调见 `tests/transpose.test.ts`（调号平移 / 两种模式等价 / 八度点钳制 / 预览 / 音程名）与 `tests/transpose-dom.test.ts`（移调对话框、工具栏按钮、快捷键，happy-dom）；歌词与记号的几何见
+- `tests/` Vitest 用例（479 个，全部本地可跑，不依赖任何外部样本文件）；字号缩放见 `tests/font-size.test.ts`（档位表 / 排版 / JSON）与 `tests/font-size-dom.test.ts`（渲染尺寸 / 面板 / 工具栏 / 快捷键，happy-dom）；页眉（歌曲信息）排版见 `tests/header.test.ts`（纯计算：居中 / 左右栏 / 侧栏下移 / 页眉带高度）；MIDI 歌词见 `tests/midi-lyric.test.ts`（UTF-8 / GBK 解码、tick 落位、round-trip、导入带歌词与导出写回）；导入的八度基准见 `tests/midi-octave.test.ts`（导入基准 == 播放 / 导出 / 移调的 C4–B4 窗口基准）；连音线 / 休止符合并见 `tests/tie-compact.test.ts`、`tests/rest-compact.test.ts`（合成谱面 + 小节拍数守恒）；全曲移调见 `tests/transpose.test.ts`（调号平移 / 两种模式等价 / 八度点钳制 / 预览 / 音程名）与 `tests/transpose-dom.test.ts`（移调对话框、工具栏按钮、快捷键，happy-dom）；歌词与记号的几何见
   `tests/lyric-layout.test.ts`（字号比例 / CSS 不写 px 字号 / 基线让开下划线与低音点 / 行高与列宽）；
   小节线长度见 `tests/lyric-layout.test.ts`（不穿歌词 / 覆盖下划线与低音点 / 同行等长 / 无歌词行）
   与 `tests/render.test.ts`（渲染出的 `y1`/`y2` 取排版坐标）；

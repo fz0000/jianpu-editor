@@ -114,6 +114,19 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时按 Node 22 与 24 跑 typech
   中文歌词的 UTF-8 与 GBK 编码都能识别；导入后自动打开「显示歌词」，导出 MIDI 时歌词写回原位置。
 
 
+## MusicXML 导入说明
+
+顶栏「导入 MusicXML」，支持 `.musicxml` / `.xml` 与压缩的 `.mxl`（MuseScore 默认导出格式）。
+MusicXML 已经分好小节、写明了时值与音名，所以不需要量化：一个小节对一个小节，时值照抄。
+
+- 选一个声部（有歌词的声部默认选中），只取它第 1 谱表的主声部；和弦取最高音，倚音与打击乐跳过；
+- 音级按乐谱写的音名定（`A#` 写升 6、`Bb` 写降 7），调号默认取乐谱的，也可以手动指定 1=；
+  小调写关系大调的 1=（A 小调写 1=C）；移调乐器（降 B 单簧管、F 圆号……）换算成实际音高；
+- 歌词可选第几段，或者不导入；
+- 三连音按记号时值导入并打上三连音标记（三连音目前只是显示记号，所在小节拍数会多出来）；
+- 弱起小节在前面补休止符；反复记号 `|:` `:|` 保留，跳房子、D.C. / D.S.、曲中转调 / 变拍 / 变速不保留；
+- 所有丢掉或改动的内容都在导入对话框里逐条列出。
+
 ## 关于连音线与休止符
 
 - 连音线（tie）只在**同音高**音符之间合并时值；跨小节的长音保留成跨小节连音线，小节内不跨拍号切分；
@@ -163,20 +176,21 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时按 Node 22 与 24 跑 typech
 
 - `src/core/` 数据模型、光标、历史、排版、渲染、时值拼写、连音线合并、休止符合并、全曲移调、文本简谱
 - `src/midi/` SMF 解析、量化、MIDI 导出
+- `src/musicxml/` XML 解析、`.mxl` 解压、音高拼写、MusicXML 导入
 - `src/io/` JSON 工程文件读写、PNG 导出、下载与 localStorage 自动保存
 - `src/audio/` Web Audio 播放器
 - `src/ui/` 谱面视图、工具栏、侧栏、导入 / 帮助对话框、快捷键、编辑交互
 - `src/styles.css` 界面与打印样式（`@media print`）
 - `scripts/` 辅助脚本（`clean.mjs` 清理生成物、`make-sample-midi.mjs` 生成测试用的 `samples/twinkle.mid`）
 - `docs/DESIGN.md` 设计文档
-- `tests/` Vitest 单元测试：440 个用例，纯逻辑 + happy-dom 两套环境；只读仓库内的
+- `tests/` Vitest 单元测试：479 个用例，纯逻辑 + happy-dom 两套环境；只读仓库内的
   `samples/twinkle.mid`，不依赖仓库外的任何文件（克隆下来 `npm ci && npm test` 就是绿的）
 - `.github/workflows/` CI 与 GitHub Pages 部署
 
 ## 已知限制
 
 - 只支持单声部旋律 + 歌词，不做多声部 / 和弦 / 伴奏谱；
-- 没有 MusicXML 导入 / 导出：工程文件用 JSON，与打谱软件交换走 MIDI，纯文本用简谱文本格式；
+- MusicXML 只能导入、还不能导出：导出给打谱软件暂时走 MIDI；
 - 三连音以外的混合复杂节奏（如五连音）不参与量化；
 - 长音最长到全音符 + 三条增时线，更长的音仍需连音线；
 - 打印走浏览器打印，样式由 `src/styles.css` 里的 `@media print` 控制。
