@@ -153,6 +153,7 @@ export interface MusicXmlPartInfo {
 export interface MusicXmlAnalysis {
   title: string;
   subtitle: string;
+  singer: string;
   composer: string;
   lyricist: string;
   tempo: number;
@@ -194,7 +195,7 @@ function toRoot(src: string | XmlElement): XmlElement {
 }
 
 interface RawDocument {
-  header: Pick<MusicXmlAnalysis, 'title' | 'subtitle' | 'composer' | 'lyricist'>;
+  header: Pick<MusicXmlAnalysis, 'title' | 'subtitle' | 'singer' | 'composer' | 'lyricist'>;
   parts: RawPart[];
 }
 
@@ -262,6 +263,7 @@ export function buildScoreFromMusicXml(
     {
       title: opts.title ?? analysis.title,
       subtitle: analysis.subtitle,
+      singer: analysis.singer,
       composer: analysis.composer,
       lyricist: analysis.lyricist,
       tonic,
@@ -278,14 +280,26 @@ export function buildScoreFromMusicXml(
 
 // ---------- 读取：页眉 / 声部表 / 声部 ----------
 
-function readHeader(root: XmlElement): Pick<MusicXmlAnalysis, 'title' | 'subtitle' | 'composer' | 'lyricist'> {
+function readHeader(root: XmlElement): Pick<MusicXmlAnalysis, 'title' | 'subtitle' | 'singer' | 'composer' | 'lyricist'> {
   const credits: Record<string, string> = {};
   for (const credit of childrenNamed(root, 'credit')) {
     const type = childText(credit, 'credit-type');
-    const words = childrenNamed(credit, 'credit-words')
-      .map((w) => w.text.trim())
-      .filter(Boolean)
-      .join(' ');
+    let prevRaw = '';
+    // 换行保留（副标题第二行可能是演唱），其余空白压成一个空格。MuseScore 重存时把多行 credit 拆成
+    // 几个 `<credit-words>`，换行留在前一段末尾，所以段与段之间看两侧有没有换行决定用换行还是空格接
+    let words = '';
+    for (const w of childrenNamed(credit, 'credit-words')) {
+      const raw = w.text.replace(/\r\n?/g, '\n');
+      const text = raw.replace(/[ \t]*\n[ \t]*/g, '\n').replace(/[ \t]+/g, ' ').trim();
+      if (!text) {
+        if (raw.includes('\n') && words) words += '\n';
+        continue;
+      }
+      const sep = !words || words.endsWith('\n') ? '' : /\n\s*$/.test(prevRaw) || /^\s*\n/.test(raw) ? '\n' : ' ';
+      words += sep + text;
+      prevRaw = raw;
+    }
+    words = words.trim();
     if (type && words && !credits[type]) credits[type] = words;
   }
   const identification = child(root, 'identification');
@@ -297,11 +311,16 @@ function readHeader(root: XmlElement): Pick<MusicXmlAnalysis, 'title' | 'subtitl
   const workTitle = childText(child(root, 'work'), 'work-title');
   const movementTitle = childText(root, 'movement-title');
   const title = workTitle || movementTitle || credits.title || '';
+  // 演唱没有标准字段：本应用导出时写成副标题 credit 里「演唱 ×××」那一行，这里拆回来
+  const subtitleLines = (credits.subtitle ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const singerLine = subtitleLines.find((l) => /^演唱[:：]?\s*\S/.test(l));
   const subtitle =
-    credits.subtitle || (workTitle && movementTitle && movementTitle !== workTitle ? movementTitle : '');
+    subtitleLines.filter((l) => l !== singerLine).join(' ') ||
+    (workTitle && movementTitle && movementTitle !== workTitle ? movementTitle : '');
   return {
     title,
     subtitle,
+    singer: singerLine ? singerLine.replace(/^演唱[:：]?\s*/, '') : '',
     composer: creator(['composer']) || credits.composer || '',
     lyricist: creator(['lyricist', 'poet']) || credits.lyricist || credits.poet || '',
   };

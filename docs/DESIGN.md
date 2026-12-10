@@ -1,8 +1,8 @@
 # 简谱（Jianpu）Web 编辑器 —— 设计文档（完整版）
 
 > 目标：一个纯前端、可离线使用的简谱编辑网页。用户输入数字简谱，实时渲染成规范的简谱排版，
-> 支持播放（Web Audio 合成 + 逐音高亮），并可导出 **JSON / MIDI / SVG / 图片(PNG) / 文本简谱**
-> 五种格式（打印走浏览器）。**MusicXML 只做了导入**（`.musicxml` / `.xml` / `.mxl`，见 §9），导出尚未实现。
+> 支持播放（Web Audio 合成 + 逐音高亮），并可导出 **JSON / MIDI / MusicXML / SVG / 图片(PNG) / 文本简谱**
+> 六种格式（打印走浏览器）。MusicXML 另可导入（`.musicxml` / `.xml` / `.mxl`，见 §9）。
 > 本文件为当前项目的权威设计文档：`docs/DESIGN.md`（随代码同步更新）。
 
 ---
@@ -186,7 +186,7 @@ ticks = { 1:1920, 2:960, 4:480, 8:240, 16:120, 32:60 }   // 时值即分母，�
 | 布局 | 自研排版引擎 | 简谱排版无成熟轻量库；自研可控且满足规范 |
 | 音频 | **Web Audio API** 自合成（振荡器+包络） | 零依赖、离线可用、低延迟；用 `AudioContext` 调度 |
 | MIDI 导出 | 自写 SMF 写入器（format 1） | 不依赖外部库，可控 |
-| MusicXML | 导入：自写 XML 解析器 + zip 读取（`DecompressionStream`）；导出未实现 | Node 测试环境没有 `DOMParser`；零运行时依赖 |
+| MusicXML | 导入：自写 XML 解析器 + zip 读取（`DecompressionStream`）；导出：字符串拼接 score-partwise 4.0 | Node 测试环境没有 `DOMParser`；零运行时依赖 |
 | 图片导出 | SVG→`<canvas>`→`toDataURL('image/png')` | 标准做法 |
 | 文本导出 | 自写序列化 | 见 §8 |
 | 构建 | Vite + TypeScript | 类型安全、热更新 |
@@ -361,7 +361,18 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
   倚音 / 打击乐跳过；移调乐器按 `<transpose>` 换成实际音高；小调写关系大调的 1=；三连音按记号时值 + 三连音标记
   （模型里三连音只是显示记号）；弱起小节前补休止；反复记号保留，跳房子 / D.C. / 中途转调 / 变拍 / 变速不保留。
   丢掉或改动的内容全部进 `warnings`，对话框逐条列出。导入后跑一遍记号精简（与 MIDI 导入相同）。
-- **MusicXML 导出**：未实现（计划见 Logseq「jianpu-editor MusicXML plan」第一阶段）。
+- **MusicXML 导出**（`musicxml/export.ts`，`exportScoreToMusicXml(score)`）：score-partwise 4.0、单声部单谱表、
+  divisions = 48（覆盖附点 32 分与三连音 32 分）。一个 `Bar` = 一个 `<measure>`；增时线并进前一个音
+  （与 `barBeatLength` 同一规则），写不成单个「类型 + 附点」的时值贪心拆开并用连音线接；
+  模型的 `tie`（与**前一个**音相连）往后看一个音，写成前一个音的 `<tie type="start">`，`<tie>` 与 `<tied>` 都写，
+  不同音高之间的 tie 不写；圆滑线复用排版的 `slurGroups`；三连音写成真 3:2 连音（`<time-modification>`，
+  时长取记号的 2/3）——与导入对称，打谱软件里小节长度正确，但与本应用的播放 / MIDI 导出（三连音只是显示记号）
+  有差异。音名走 `pitch.ts` 的 `mappingToXmlPitch`（从调主字母数度数）；调号五度数超出 ±7 的调（`G#` `D#` `A#`）
+  换异名同音调拼写（`spellingTonic`）。页眉写 `<work-title>` + `<creator>` + 带坐标的 `<credit>`；演唱没有标准字段，
+  写成副标题 credit 的第二行「演唱 ×××」（MuseScore 把标题下所有居中 credit 并进同一个副标题框，单独一条会叠字），
+  导入时按「演唱」开头的行拆回；MuseScore 重存会把多行 credit 拆成几个 `<credit-words>`、换行留在前一段末尾，
+  导入按两侧有无换行决定用换行还是空格接。末尾空小节不导出，中间空小节写整小节休止；平均音高低于 G3 用低音谱号。
+  已用 MuseScore 4.7 验证：导出 → MuseScore 打开重存 → 本应用导入，记号 / 歌词 / 页眉 / 反复逐项一致。
 
 ---
 
@@ -373,7 +384,7 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 4. **M4 导出**：JSON、MIDI、SVG、PNG、文本（五种全做）+ 浏览器打印。✅
 5. **M5 打磨**：slur/tie、三连音、反复、键盘快捷键、响应式布局、字号缩放、页眉排版。✅
 6. **M6 导入与记号精简**：MIDI 导入（多轨 / 量化 / 间隙 / 歌词）、连音线与休止符合并、全曲移调。✅
-7. **M7 MusicXML**：导入（`.musicxml` / `.xml` / `.mxl`，声部 / 歌词段 / 调可选）✅；导出待做。
+7. **M7 MusicXML**：导入（`.musicxml` / `.xml` / `.mxl`，声部 / 歌词段 / 调可选）✅；导出（`.musicxml`）✅。
 
 ---
 
@@ -402,8 +413,8 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
   小节线不穿歌词）——回归见 `tests/layout-ink.test.ts`、`tests/lyric-layout.test.ts`。
 - [x] 播放音准正确（`1=G` 时 `1` 弹 G），休止符逐拍高亮，长音响满时值——
   见 `tests/player.test.ts`、`tests/audio-envelope.test.ts`、`tests/midi-octave.test.ts`。
-- [x] 四种导出文件均可被对应工具打开：`.mid` 给 MIDI 播放器 / 打谱软件、PNG 给图片查看器、
-  文本可 round-trip 导入、JSON 可重新载入（MusicXML 只有导入）。
+- [x] 导出文件均可被对应工具打开：`.mid` 给 MIDI 播放器 / 打谱软件、`.musicxml` 给 MuseScore 等打谱软件、
+  PNG 给图片查看器、文本可 round-trip 导入、JSON 可重新载入——见 `tests/musicxml-export.test.ts`。
 - [x] 撤销重做稳定；刷新页面工程不丢（localStorage）。
 - [x] 小节拍数守恒：任何改事件的编辑后 `barBeatLength(bar) == measureBeats(timeSig)`
   （`tests/tie-compact.test.ts`、`tests/layout.test.ts` 都这么核对）。

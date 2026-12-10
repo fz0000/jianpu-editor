@@ -21,6 +21,7 @@ import {
   serializeScore,
 } from './io/json';
 import { exportScoreToMidi } from './midi/export';
+import { exportScoreToMusicXml } from './musicxml/export';
 import { readMusicXmlBytes } from './musicxml/mxl';
 import { emptyScore, twinkleScore } from './samples';
 import { NoteEditor } from './ui/editor';
@@ -429,6 +430,7 @@ class App {
     $('btn-import-midi').addEventListener('click', () => this.midiInput.click());
     $('btn-export-midi').addEventListener('click', () => this.exportMidi());
     $('btn-import-musicxml').addEventListener('click', () => this.musicXmlInput.click());
+    $('btn-export-musicxml').addEventListener('click', () => this.exportMusicXml());
     $('btn-open-json').addEventListener('click', () => this.jsonInput.click());
     $('btn-save-json').addEventListener('click', () => this.exportJson());
     $('btn-export-svg').addEventListener('click', () => this.exportSvg());
@@ -489,6 +491,18 @@ class App {
       toast(`已导出 MIDI（${noteCount} 个音符）`);
     } catch (error) {
       toast(error instanceof Error ? error.message : '导出 MIDI 失败', 'error', 6000);
+    }
+  }
+
+  /** 导出 MusicXML（未压缩的 .musicxml），给 MuseScore 等打谱软件打开 */
+  private exportMusicXml(): void {
+    try {
+      const score = this.store.getScore();
+      const { xml, measureCount, noteCount } = exportScoreToMusicXml(score);
+      downloadText(xml, safeFilename(score.meta.title, 'musicxml'), 'application/vnd.recordare.musicxml+xml');
+      toast(`已导出 MusicXML（${measureCount} 小节、${noteCount} 个音符）`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '导出 MusicXML 失败', 'error', 6000);
     }
   }
 
