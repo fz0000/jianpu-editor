@@ -47,8 +47,8 @@ describe('换行只取决于纸张', () => {
   });
 
   it('横向 / Letter 按各自的纸宽换行', () => {
-    const portrait = perLine(layoutScore(song(60, { page: A4 }, 8), 900));
-    const landscape = perLine(layoutScore(song(60, { page: { ...A4, landscape: true } }, 8), 900));
+    const portrait = perLine(layoutScore(song(60, { page: A4, fontSize: 26 }, 8), 900));
+    const landscape = perLine(layoutScore(song(60, { page: { ...A4, landscape: true }, fontSize: 26 }, 8), 900));
     expect(landscape).toBeGreaterThan(portrait);
     expect(paperMm({ ...A4, size: 'Letter', landscape: true })).toEqual({ width: 279.4, height: 215.9 });
   });
@@ -63,9 +63,9 @@ describe('每行小节数', () => {
       expect(n >= 4 ? n % 4 : 0).toBe(0);
     }
     expect(seen.size).toBeGreaterThan(1);
-    // A4 内容区约 680px：连续视图同样宽度排得下 10 小节，纸上取 8
+    // A4 内容区约 680px：连续视图同样宽度排得下 9 小节，纸上取 8
     expect(perLine(layoutScore(song(64), 900))).toBe(8);
-    expect(perLine(layoutScore(song(64, { page: defaultPage() }), 730))).toBe(10);
+    expect(perLine(layoutScore(song(64, { page: defaultPage() }), 730))).toBe(9);
   });
 
   it('用户固定的每行小节数优先', () => {

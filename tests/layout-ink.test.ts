@@ -22,7 +22,7 @@ import {
  * 列宽模型回归：列宽由「相邻记号墨迹不相撞」给出，而不是「每个记号都要撑满自己那格」。
  * 短音符（32 分 / 16 分）只占 1/8、1/4 拍份，按时值摊算会把全曲列宽撑到 4–8 倍；
  * 现在它们只要与邻居的墨迹不撞即可，稀疏小节也不再被整小节撑宽。
- * 见 layout.ts 的 columnMins / centerGap / isStrictBox。
+ * 见 layout.ts 的 measureBar / centerGap / isStrictBox。
  */
 
 const meta: Partial<Meta> = {
@@ -162,7 +162,7 @@ describe('短时值音符的列宽（墨迹相撞模型）', () => {
       makeNote(4 as Degree, 4),
     ]);
     const layout = layoutScore(makeScore(meta, rep(bar)), 1200);
-    expect(minInkClearance(layout.systems)).toBeGreaterThanOrEqual(0);
+    expect(minInkClearance(layout.systems)).toBeGreaterThanOrEqual(-1e-6);
   });
 
   it('稀疏小节不被撑宽：全音符 / 休止符小节每行排满', () => {

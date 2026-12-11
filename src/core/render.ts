@@ -292,15 +292,16 @@ function renderBarline(g: SVGGElement, barline: Barline): void {
     return;
   }
   if (kind === 'repeat-start') {
-    g.appendChild(svgEl('line', { class: 'jp-barline jp-barline-thick', x1: x, x2: x, y1, y2 }));
-    g.appendChild(svgEl('line', { class: 'jp-barline', x1: x + 2, x2: x + 2, y1, y2 }));
+    // 粗线退到小节线之外、细线压在小节线上，圆点才能与两侧的线和首个数字都分得开
+    g.appendChild(svgEl('line', { class: 'jp-barline jp-barline-thick', x1: x - 4, x2: x - 4, y1, y2 }));
+    g.appendChild(svgEl('line', { class: 'jp-barline', x1: x, x2: x, y1, y2 }));
     g.appendChild(svgEl('circle', { class: 'jp-repeat-dot', cx: x + 4.2, cy: cy - 7, r: 2 }));
     g.appendChild(svgEl('circle', { class: 'jp-repeat-dot', cx: x + 4.2, cy: cy + 7, r: 2 }));
     return;
   }
   if (kind === 'repeat-end') {
-    g.appendChild(svgEl('line', { class: 'jp-barline', x1: x - 2, x2: x - 2, y1, y2 }));
-    g.appendChild(svgEl('line', { class: 'jp-barline jp-barline-thick', x1: x, x2: x, y1, y2 }));
+    g.appendChild(svgEl('line', { class: 'jp-barline', x1: x, x2: x, y1, y2 }));
+    g.appendChild(svgEl('line', { class: 'jp-barline jp-barline-thick', x1: x + 4, x2: x + 4, y1, y2 }));
     g.appendChild(svgEl('circle', { class: 'jp-repeat-dot', cx: x - 4.2, cy: cy - 7, r: 2 }));
     g.appendChild(svgEl('circle', { class: 'jp-repeat-dot', cx: x - 4.2, cy: cy + 7, r: 2 }));
   }
