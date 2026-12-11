@@ -132,6 +132,8 @@ export function lyricBaseline(underlines: number, dotsBelow: number): number {
 
 export const SYSTEM_GAP = 30;
 export const SYSTEM_TOP_PAD = 14;
+/** 连续视图谱面底部的留白（页面视图用纸张的下页边距） */
+export const SCORE_BOTTOM_PAD = 12;
 export const LEFT_MARGIN = 36;
 export const RIGHT_MARGIN = 14;
 /**
@@ -176,6 +178,8 @@ export const HEADER_BLOCK_GAP = 16;
 export const HEADER_SIDE_GAP = 14;
 /** 页眉带与第一行谱表之间的间距 */
 export const HEADER_BOTTOM_PAD = 18;
+/** 页码（页面视图、两页以上时画在下页边距里） */
+export const PAGE_NUMBER_FONT_SIZE = 12;
 
 /**
  * 谱面字号档位（数字「1-7」的字号，SVG 用户单位）；FONT_SIZE = 30 为标准档。

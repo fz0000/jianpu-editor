@@ -1,5 +1,5 @@
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../core/metrics';
-import type { Accidental, BarlineKind, Duration } from '../core/model';
+import type { Accidental, BarBreak, BarlineKind, Duration } from '../core/model';
 
 export interface ToolbarCallbacks {
   onDuration(d: Duration): void;
@@ -20,6 +20,8 @@ export interface ToolbarCallbacks {
   onInsertBar(): void;
   onRemoveBar(): void;
   onBarline(kind: BarlineKind): void;
+  /** 光标所在小节另起一行 / 另起一页（再点一次取消） */
+  onBreak(kind: BarBreak): void;
   onCompactNotation(): void;
   /** 谱面字号：delta = +1 放大 / -1 缩小 / 0 恢复标准 */
   onFontSize(delta: number): void;
@@ -36,6 +38,10 @@ export interface ToolbarState {
   tie: boolean;
   slur: boolean;
   insertMode: boolean;
+  /** 光标所在小节之前的手动断点 */
+  barBreak: BarBreak | null;
+  /** 光标所在小节能不能加断点（第 1 小节本来就在行首） */
+  canBreak: boolean;
   /** 当前谱面字号（数字字号，SVG 用户单位），显示在「A」按钮上 */
   fontSize: number;
   canUndo: boolean;
@@ -160,6 +166,16 @@ export class Toolbar {
       { label: '|', title: '普通小节线', key: 'barline-normal', onClick: () => cb.onBarline('normal') },
     ]);
 
+    this.group('排版', [
+      { label: '换行', title: '光标所在小节另起一行，再点一次取消 (Shift+Enter)', key: 'break-line', onClick: () => cb.onBreak('line') },
+      {
+        label: '换页',
+        title: '光标所在小节另起一页，再点一次取消；没选纸张时屏幕上只换行，打印时换页 (Ctrl+Enter)',
+        key: 'break-page',
+        onClick: () => cb.onBreak('page'),
+      },
+    ]);
+
     this.group('整理', [
       {
         label: '简⌒',
@@ -202,6 +218,8 @@ export class Toolbar {
     set('oct-up', state.octave > 0, !state.hasSelection);
     set('oct-down', state.octave < 0, !state.hasSelection);
     set('insert', state.insertMode);
+    set('break-line', state.barBreak === 'line', !state.canBreak);
+    set('break-page', state.barBreak === 'page', !state.canBreak);
     // 字号按钮直接显示当前字号（A30 / A38 …），非标准档时高亮；到达端点时禁用对应按钮
     const fontButton = this.buttons.get('font-size');
     if (fontButton) {

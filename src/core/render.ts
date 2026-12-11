@@ -6,6 +6,7 @@ import {
   type HeaderLayout,
   type LayoutResult,
   type NoteBlock,
+  type PageLayout,
   type SystemLayout,
 } from './layout';
 import type { Score } from './model';
@@ -19,9 +20,7 @@ import {
   DOT_OFFSET,
   DOT_R,
   FONT_SIZE,
-  LEFT_MARGIN,
   LYRIC_FONT_SIZE,
-  SYSTEM_GAP,
   TRIPLET_UP,
   UNDERLINE_GAP,
   UNDERLINE_OFFSET,
@@ -359,11 +358,11 @@ function renderUnderlineConnectors(g: SVGGElement, system: SystemLayout): void {
   }
 }
 
-function renderSystem(g: SVGGElement, system: SystemLayout): void {
+function renderSystem(g: SVGGElement, system: SystemLayout, marginLeft: number): void {
   const sysGroup = svgEl('g', {
     class: 'jp-system',
     'data-system': system.index,
-    transform: `translate(${LEFT_MARGIN}, 0)`,
+    transform: `translate(${marginLeft}, 0)`,
   });
 
   // 小节空白命中区（点击空白槽 -> 光标移到该小节末尾）
@@ -411,11 +410,11 @@ function renderSystem(g: SVGGElement, system: SystemLayout): void {
 
 /**
  * 页眉（歌曲信息）：标题 / 副标题 / 演唱 / 调号拍号 / 速度 / 词曲作者。
- * 坐标由排版层 layoutHeader 给出（整页坐标，y 为基线），渲染层只落笔；
+ * 坐标由排版层 layoutHeader 给出（y 为基线，相对页眉带顶边），渲染层只落笔；
  * 画在 SVG 里 => 编辑器、导出 SVG / PNG、打印四处版式完全一致。
  */
-function renderHeader(g: SVGGElement, header: HeaderLayout): void {
-  const group = svgEl('g', { class: 'jp-header' });
+function renderHeader(g: SVGGElement, header: HeaderLayout, y: number): void {
+  const group = svgEl('g', { class: 'jp-header', transform: `translate(0, ${y})` });
   for (const item of header.items) {
     const attrs: Record<string, string | number> = {
       class: `jp-${item.role}`,
@@ -431,11 +430,15 @@ function renderHeader(g: SVGGElement, header: HeaderLayout): void {
 }
 
 /**
- * 渲染整份乐谱到给定 <svg> 元素。
+ * 渲染一页到给定 <svg> 元素（默认第一页；连续视图只有这一页）。
  * 内容按标准字号的用户单位绘制；viewBox 取排版尺寸，width/height 取「排版尺寸 × 字号系数」，
  * 浏览器据此整体缩放矢量内容 => 谱面字号改变时数字、下划线、八度点、歌词、线宽等比缩放。
  */
-export function renderScore(svg: SVGSVGElement, layout: LayoutResult): void {
+export function renderScore(
+  svg: SVGSVGElement,
+  layout: LayoutResult,
+  page: PageLayout = layout.pages[0],
+): void {
   while (svg.firstChild) svg.removeChild(svg.firstChild);
 
   const size = scaledSize(layout);
@@ -447,18 +450,25 @@ export function renderScore(svg: SVGSVGElement, layout: LayoutResult): void {
   const root = svgEl('g', { class: 'jp-root' });
   svg.appendChild(root);
 
-  renderHeader(root, layout.header);
+  if (page.headerY !== null) renderHeader(root, layout.header, page.headerY);
 
-  let offset = layout.header.height;
-  for (const system of layout.systems) {
-    const wrapper = svgEl('g', { transform: `translate(0, ${offset})` });
-    renderSystem(wrapper, system);
+  for (const { system, y } of page.systems) {
+    const wrapper = svgEl('g', { transform: `translate(0, ${y})` });
+    renderSystem(wrapper, system, layout.marginLeft);
     root.appendChild(wrapper);
-    offset += system.height + SYSTEM_GAP;
+  }
+
+  if (page.pageNumber) {
+    const { text, x, y, fontSize } = page.pageNumber;
+    appendText(
+      root,
+      { class: 'jp-page-number', x, y, 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': fontSize },
+      text,
+    );
   }
 }
 
-/** 生成独立可保存的 SVG 文本 */
+/** 生成独立可保存的 SVG 文本（单张长图：layout 要用 continuous 排，多页排版只会写出第一页） */
 export function scoreToSvgString(score: Score, layout: LayoutResult): string {
   const clone = document.createElementNS(SVG_NS, 'svg');
   renderScore(clone, layout);

@@ -69,6 +69,8 @@
 - 每行若干小节，自动换行（每行尽可能多的小节，`meta.barsPerLine` 可固定）；行间距固定。
 - 小节内记号按**拍份列宽**分配水平宽度（非等宽）：全曲所有小节共用同一套列宽，
   节拍网格在整页处处对齐，节奏视觉比例正确（见 §6.1）。
+- **页面视图**（`meta.page`）：选了纸张就按纸宽换行、按纸高分页，与窗口宽度无关；没选则是连续视图（随窗口换行）。
+- **手动换行 / 换页**（`Bar.breakBefore`）：记在另起一行 / 一页的那个小节上，之后从头数每行小节数；连续视图没有页，换页按换行处理。
 
 ---
 
@@ -92,6 +94,7 @@ index.html
    │   ├─ jianpu-text.ts   # 文本简谱 ↔ 模型（导入 / 导出文本）
    │   ├─ layout.ts        # 排版引擎：拍份列宽 → 每个记号的坐标（纯计算）
    │   ├─ metrics.ts       # 全部排版常量与文字估宽
+   │   ├─ page.ts          # 页面视图：纸张尺寸、页面设置校验、打印用的 @page
    │   └─ render.ts        # 把 layout 结果落成 SVG 节点（含页眉；导出 SVG 字符串）
    ├─ audio/
    │   └─ player.ts        # Web Audio 合成 + 前瞻调度 + 逐音高亮（包络 / 计划为纯计算）
@@ -108,6 +111,7 @@ index.html
        ├─ transport.ts     # 播放控制条（播放三态 / 停止、速度、音色、循环、位置栏）
        ├─ metaPanel.ts     # 侧栏「乐曲信息」与「简谱文本」框
        ├─ scoreView.ts     # 谱面视图（渲染 + 选区 + 点击 / 拖拽编辑 + 滚动跟随）
+       ├─ zoom.ts          # 页面视图的屏幕缩放（状态栏控件，不参与排版）
        ├─ editor.ts        # 微型编辑浮层（点击记号弹出）
        ├─ importDialog.ts / transposeDialog.ts / helpDialog.ts / dialog.ts
        ├─ shortcuts.ts     # 键位表（帮助对话框复用同一份表）
@@ -142,7 +146,7 @@ export interface DashEvent { kind: 'dash'; id: string }  // 增时线，时值�
 export type ScoreEvent = NoteEvent | RestEvent | DashEvent;
 
 export type BarlineKind = 'none' | 'normal' | 'repeat-start' | 'repeat-end' | 'final';
-export interface Bar { id: string; events: ScoreEvent[]; left: BarlineKind; right: BarlineKind }
+export interface Bar { id: string; events: ScoreEvent[]; left: BarlineKind; right: BarlineKind; breakBefore?: 'line' | 'page' }
 
 export interface Score { meta: Meta; bars: Bar[] }
 // meta: title / subtitle / singer / composer / lyricist / tonic / timeSig / tempo
@@ -223,6 +227,9 @@ ticks = { 1:1920, 2:960, 4:480, 8:240, 16:120, 32:60 }   // 时值即分母，�
   第一行谱表从 `header.height` 起排 → 编辑器、导出 SVG / PNG、打印四处版式一致。
 - 小节线只覆盖**音符区**，不伸进歌词带（竖线穿过汉字会读成表格线）；同一行所有小节线等长。
 - 减时线按拍分组：横线连到同组相邻记号，小节末断开（符合规范）。
+
+**分页**（`paginate`）：`LayoutResult.pages` 给出每页有哪些谱行、各在哪个 y；连续视图是高度不限的一页，
+两种视图共用同一条代码路径。谱行不拆开；页眉只在第一页，两页以上才有页码。渲染层每页画一个 SVG。
 
 **输出结构**（节选，见 `core/layout.ts`）：
 ```ts
@@ -352,7 +359,7 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 - **PNG**：SVG 序列化 → `Image` → `canvas` → `toBlob` → 下载；尺寸乘上 `LayoutResult.scale`
   （字号缩放），`viewBox` 保持标准单位。
 - **文本**：§8 格式（`core/jianpu-text.ts`）。
-- **打印**：浏览器打印，`@media print` 在 `src/styles.css`。
+- **打印**：浏览器打印，`beforeprint` 时换成分页版式（连续视图按 A4），每页一个 SVG；`@media print` 在 `src/styles.css`。
 - **MusicXML 导入**（`src/musicxml/`）：`xml.ts` 极简 XML 解析器（不用 `DOMParser`，测试跑在 Node）、
   `mxl.ts` 读 `.mxl`（zip 中央目录 → `META-INF/container.xml` → `DecompressionStream('deflate-raw')`）、
   `pitch.ts` 按**写出的音名**定音级（相对调主字母数度数，升 6 / 降 7 照乐谱写法，不靠 preferFlat 猜）、
@@ -385,6 +392,7 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 5. **M5 打磨**：slur/tie、三连音、反复、键盘快捷键、响应式布局、字号缩放、页眉排版。✅
 6. **M6 导入与记号精简**：MIDI 导入（多轨 / 量化 / 间隙 / 歌词）、连音线与休止符合并、全曲移调。✅
 7. **M7 MusicXML**：导入（`.musicxml` / `.xml` / `.mxl`，声部 / 歌词段 / 调可选）✅；导出（`.musicxml`）✅。
+8. **M8 页面视图**：纸张版式 / 分页 / 打印 ✅；手动换行换页 ✅；逐行列宽（密集小节不再拖累全曲）待做。
 
 ---
 
