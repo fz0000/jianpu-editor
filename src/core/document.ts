@@ -11,6 +11,7 @@ import {
   makeRest,
   type Accidental,
   type Bar,
+  type BarBreak,
   type BarlineKind,
   type Degree,
   type Duration,
@@ -469,7 +470,11 @@ export class ScoreStore {
     if (barIndex < 0 || barIndex >= this.score.bars.length) return;
     if (this.score.bars.length <= 1) return;
     this.snapshot();
-    this.score.bars.splice(barIndex, 1);
+    const [removed] = this.score.bars.splice(barIndex, 1);
+    // 断点记在行首那一小节上：删掉它，断点留给顶上来的小节，否则这一行会并回上一行
+    const next = this.score.bars[barIndex];
+    if (next && removed.breakBefore && next.breakBefore !== 'page') next.breakBefore = removed.breakBefore;
+    delete this.score.bars[0].breakBefore;
     this.cursor = { barIndex: Math.min(barIndex, this.score.bars.length - 1), eventIndex: 0 };
     this.commit();
   }
@@ -480,6 +485,20 @@ export class ScoreStore {
     this.snapshot();
     bar[side] = kind;
     this.commit();
+  }
+
+  /**
+   * 切换手动换行 / 换页：让这一小节另起一行（一页），已经是这种断点就取消，是另一种就换过来。
+   * 第 1 小节本来就在行首，返回 false。
+   */
+  toggleBreak(barIndex: number, kind: BarBreak): boolean {
+    const bar = this.score.bars[barIndex];
+    if (!bar || barIndex === 0) return false;
+    this.snapshot();
+    if (bar.breakBefore === kind) delete bar.breakBefore;
+    else bar.breakBefore = kind;
+    this.commit();
+    return true;
   }
 
   moveEvent(fromBar: number, fromIndex: number, toBar: number, toIndex: number): void {
@@ -515,7 +534,10 @@ export class ScoreStore {
 
   replaceScore(next: Score, reason: ChangeReason = 'load'): void {
     this.snapshot();
-    this.score = next;
+    // 打开工程文件（load）用文件里存的页面设置；其余换谱（导入 / 示例 / 新建）的来源没有这项设置，
+    // 沿用当前的，否则开着 A4 导入一首 MIDI 就被静默切回连续视图
+    this.score =
+      reason === 'load' ? next : { ...next, meta: { ...next.meta, page: { ...this.score.meta.page } } };
     this.cursor = { barIndex: 0, eventIndex: 0 };
     this.emit(reason);
   }

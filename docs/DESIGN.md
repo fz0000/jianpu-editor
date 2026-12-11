@@ -1,8 +1,8 @@
 # 简谱（Jianpu）Web 编辑器 —— 设计文档（完整版）
 
 > 目标：一个纯前端、可离线使用的简谱编辑网页。用户输入数字简谱，实时渲染成规范的简谱排版，
-> 支持播放（Web Audio 合成 + 逐音高亮），并可导出 **JSON / MIDI / SVG / 图片(PNG) / 文本简谱**
-> 五种格式（打印走浏览器）。**MusicXML 未实现**：与打谱软件交换走 MIDI，工程文件用 JSON。
+> 支持播放（Web Audio 合成 + 逐音高亮），并可导出 **JSON / MIDI / MusicXML / SVG / 图片(PNG) / 文本简谱**
+> 六种格式（打印走浏览器）。MusicXML 另可导入（`.musicxml` / `.xml` / `.mxl`，见 §9）。
 > 本文件为当前项目的权威设计文档：`docs/DESIGN.md`（随代码同步更新）。
 
 ---
@@ -67,8 +67,9 @@
 - 歌词：每个音符正下方对齐一个音节；字与音符**居中对齐**，**同一行所有音节对到一条基线**
   （基线让开「下划线 + 低音八度点」的堆叠）；多音节词的连字符由歌词自带，排版不添加。
 - 每行若干小节，自动换行（每行尽可能多的小节，`meta.barsPerLine` 可固定）；行间距固定。
-- 小节内记号按**拍份列宽**分配水平宽度（非等宽）：全曲所有小节共用同一套列宽，
-  节拍网格在整页处处对齐，节奏视觉比例正确（见 §6.1）。
+- 行内小节等宽、小节内每拍等宽，节拍网格在整页上下对齐；特别密的小节只影响它所在的那一行（见 §6.1）。
+- **页面视图**（`meta.page`）：选了纸张就按纸宽换行、按纸高分页，与窗口宽度无关；没选则是连续视图（随窗口换行）。
+- **手动换行 / 换页**（`Bar.breakBefore`）：记在另起一行 / 一页的那个小节上，之后从头数每行小节数；连续视图没有页，换页按换行处理。
 
 ---
 
@@ -92,6 +93,7 @@ index.html
    │   ├─ jianpu-text.ts   # 文本简谱 ↔ 模型（导入 / 导出文本）
    │   ├─ layout.ts        # 排版引擎：拍份列宽 → 每个记号的坐标（纯计算）
    │   ├─ metrics.ts       # 全部排版常量与文字估宽
+   │   ├─ page.ts          # 页面视图：纸张尺寸、页面设置校验、打印用的 @page
    │   └─ render.ts        # 把 layout 结果落成 SVG 节点（含页眉；导出 SVG 字符串）
    ├─ audio/
    │   └─ player.ts        # Web Audio 合成 + 前瞻调度 + 逐音高亮（包络 / 计划为纯计算）
@@ -108,6 +110,7 @@ index.html
        ├─ transport.ts     # 播放控制条（播放三态 / 停止、速度、音色、循环、位置栏）
        ├─ metaPanel.ts     # 侧栏「乐曲信息」与「简谱文本」框
        ├─ scoreView.ts     # 谱面视图（渲染 + 选区 + 点击 / 拖拽编辑 + 滚动跟随）
+       ├─ zoom.ts          # 页面视图的屏幕缩放（状态栏控件，不参与排版）
        ├─ editor.ts        # 微型编辑浮层（点击记号弹出）
        ├─ importDialog.ts / transposeDialog.ts / helpDialog.ts / dialog.ts
        ├─ shortcuts.ts     # 键位表（帮助对话框复用同一份表）
@@ -142,7 +145,7 @@ export interface DashEvent { kind: 'dash'; id: string }  // 增时线，时值�
 export type ScoreEvent = NoteEvent | RestEvent | DashEvent;
 
 export type BarlineKind = 'none' | 'normal' | 'repeat-start' | 'repeat-end' | 'final';
-export interface Bar { id: string; events: ScoreEvent[]; left: BarlineKind; right: BarlineKind }
+export interface Bar { id: string; events: ScoreEvent[]; left: BarlineKind; right: BarlineKind; breakBefore?: 'line' | 'page' }
 
 export interface Score { meta: Meta; bars: Bar[] }
 // meta: title / subtitle / singer / composer / lyricist / tonic / timeSig / tempo
@@ -186,7 +189,7 @@ ticks = { 1:1920, 2:960, 4:480, 8:240, 16:120, 32:60 }   // 时值即分母，�
 | 布局 | 自研排版引擎 | 简谱排版无成熟轻量库；自研可控且满足规范 |
 | 音频 | **Web Audio API** 自合成（振荡器+包络） | 零依赖、离线可用、低延迟；用 `AudioContext` 调度 |
 | MIDI 导出 | 自写 SMF 写入器（format 1） | 不依赖外部库，可控 |
-| MusicXML | **未实现** | 与打谱软件交换走 MIDI；工程文件用 JSON |
+| MusicXML | 导入：自写 XML 解析器 + zip 读取（`DecompressionStream`）；导出：字符串拼接 score-partwise 4.0 | Node 测试环境没有 `DOMParser`；零运行时依赖 |
 | 图片导出 | SVG→`<canvas>`→`toDataURL('image/png')` | 标准做法 |
 | 文本导出 | 自写序列化 | 见 §8 |
 | 构建 | Vite + TypeScript | 类型安全、热更新 |
@@ -201,18 +204,18 @@ ticks = { 1:1920, 2:960, 4:480, 8:240, 16:120, 32:60 }   // 时值即分母，�
 ### 6.1 排版引擎（core/layout.ts + core/metrics.ts）
 输入：`Score` + 容器宽度。输出：`LayoutResult`（**纯计算、不碰 DOM**，可在 node 环境直接单测）。
 
-**节拍网格列宽（全曲统一）**：小节按拍号切成「拍份」（四分音符 = 1 拍份，八分 = 0.5，三十二分 = 0.125），
-每列宽度由两类约束取 max，并且**全曲所有小节共用同一套列宽** → 节拍网格在整页处处对齐：
-1. **严格盒**（必须撑满自己那格，列宽按「自然宽度 / 它占的拍份数」摊算）：小节末记号
-   （盒要铺到小节右内边距，跨小节的相邻记号才不撞）、增时线记号与带增时线的长音
-   （每根横线至少占一个拍份单位）、拆成若干「0」的二分 / 全休止符（逐拍落位）。
-2. **墨迹相撞**（其余记号只要求相邻墨迹不撞）：中心距 ≥ 左记号右半墨迹 + 右记号左半墨迹，
-   除以时值占比 Δ 换成列宽下限。升降号墨迹在数字**左侧**，必须计入**右邻**的左半宽。
-   带歌词的记号**不算**严格盒：音节居中落在数字中心下方，中心距由墨迹约束给出。
+**水平布局（密集小节只影响自己那一行）**：小节按拍号切成「拍份」（四分音符 = 1 拍份，八分 = 0.5）。
+先逐小节量宽度下限，来源有两类：
+1. **墨迹相撞**：相邻记号的中心距 ≥ 左记号右半墨迹 + 右记号左半墨迹（音节居中落在数字下方，取两者更宽的）。
+   升降号墨迹在数字**左侧**，计入**右邻**的左半宽。
+2. **严格盒**（必须撑住自己）：小节末记号、增时线与带增时线的长音、拆成若干「0」的二分 / 全休止符。
 
-列宽取全曲各列 max 后按容器宽度**只放大不缩小**：`fitPerLine` 用自然宽度决定每行小节数
-（`meta.barsPerLine` 可手动指定），缩放系数只作用于 `barWidth` 并记进 `LayoutResult.scale`，
-`slotPosition` 与休止符 / 增时线落位一律用**未缩放**列宽。
+一拍的需求 = 拍内各记号需求**之和**；由此得到小节的 `min`（各拍各取所需）与 `even`（每拍等宽）。
+再用 `distribute`（按比例分、不低于下限）逐层分宽度：行 → 小节 → 拍 → 记号。宽裕时处处等比，
+整页节拍网格对齐；挤的时候只有挤的那一行、那一拍变形。
+
+每行小节数取绝大多数行放得下的最大值；放不下的行对半拆开（4 → 2 + 2），不牵连别的行。
+超拍的小节自己多开几列，别的小节不陪着空出那几拍。
 
 **垂直布局（行与行）**：
 - 行高由每行最深的记号撑出来：上方 = 连音线 / 圆滑线 / 三连音标记 + 高音八度点，
@@ -223,6 +226,9 @@ ticks = { 1:1920, 2:960, 4:480, 8:240, 16:120, 32:60 }   // 时值即分母，�
   第一行谱表从 `header.height` 起排 → 编辑器、导出 SVG / PNG、打印四处版式一致。
 - 小节线只覆盖**音符区**，不伸进歌词带（竖线穿过汉字会读成表格线）；同一行所有小节线等长。
 - 减时线按拍分组：横线连到同组相邻记号，小节末断开（符合规范）。
+
+**分页**（`paginate`）：`LayoutResult.pages` 给出每页有哪些谱行、各在哪个 y；连续视图是高度不限的一页，
+两种视图共用同一条代码路径。谱行不拆开；页眉只在第一页，两页以上才有页码。渲染层每页画一个 SVG。
 
 **输出结构**（节选，见 `core/layout.ts`）：
 ```ts
@@ -279,7 +285,7 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 - [x] 附点（**只有单附点**：模型是 `dotted: boolean`；满两拍时附点半拍改由增时线表达）
 - [x] 增时线 `-` 水平居中于数字中线，落在拍份网格上
 - [x] 减时线下划线，相邻同类连成连续线（beam）
-- [x] 小节内按**拍份列宽**分配水平宽度（全曲共用同一套列宽，节拍网格处处对齐）
+- [x] 小节内按**拍份列宽**分配水平宽度（宽裕时节拍网格处处对齐）
 
 ### 7.3 小节与结构
 - [x] 单小节线、终止双线、反复 `|: :|`（小节线只覆盖音符区，不穿歌词带）
@@ -289,13 +295,11 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 
 ### 7.4 当前实现要点（v0.1，随代码同步）
 
-**排版模型**：全曲共用一套「拍份列宽」——小节按拍号切成等数拍份列（4/4 = 4 列），
-所有小节共用同一套列宽 → 节拍网格在**整页每一行**处处对齐；小节宽度 = 行宽 / 每行小节数，
-每行小节数 = 可用宽度 / 小节自然宽度（即每行尽可能多的小节）。
+**排版模型**：行内小节等宽、小节内每拍等宽 → 节拍网格整页对齐；每行小节数 = 绝大多数行排得下的最大值。
+密集小节向同行邻居借宽度，还不够就把那一行对半拆开（见 §6.1）。
 
-- **小节内按时值比例分配宽度**：拍份列宽按落在该列的记号自然宽度等比放大（`grow = max(记号自然宽 / 跨越列数)`），
-  记号内不溢出；稀疏小节不被整小节撑宽（无记号触及的列下限为 0）
-- **记号左对齐拍份**：记号盒左边缘贴所在拍份左边缘，同一拍份上的记号在任意行、任意小节 x 相同
+- **小节内按时值比例分配宽度**：一拍里塞不下时那一拍变宽、拍内按需排开，记号不相撞
+- **记号左对齐拍份**：记号盒左边缘贴所在拍份左边缘，宽裕时同一拍份上的记号在任意行、任意小节 x 相同
 - **休止符自然宽度** = 一个数字宽（全休止符 4 拍宽、二分休止符 2 拍宽）
 - **二分 / 全休止符按四分休止符拆分渲染**：`restSlots` 给出每个「0」的 x（= 所在拍份左边缘 + 半个数字宽），
   故 `0 0` / `0 0 0 0` 与同小节四分休止符、四分音符落在同一记号位置；附点休止符不拆分（单个 `0` + 附点）
@@ -352,8 +356,27 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 - **PNG**：SVG 序列化 → `Image` → `canvas` → `toBlob` → 下载；尺寸乘上 `LayoutResult.scale`
   （字号缩放），`viewBox` 保持标准单位。
 - **文本**：§8 格式（`core/jianpu-text.ts`）。
-- **打印**：浏览器打印，`@media print` 在 `src/styles.css`。
-- **MusicXML**：**未实现**——与打谱软件交换走 MIDI，工程文件用 JSON。
+- **打印**：浏览器打印，`beforeprint` 时换成分页版式（连续视图按 A4），每页一个 SVG；`@media print` 在 `src/styles.css`。
+- **MusicXML 导入**（`src/musicxml/`）：`xml.ts` 极简 XML 解析器（不用 `DOMParser`，测试跑在 Node）、
+  `mxl.ts` 读 `.mxl`（zip 中央目录 → `META-INF/container.xml` → `DecompressionStream('deflate-raw')`）、
+  `pitch.ts` 按**写出的音名**定音级（相对调主字母数度数，升 6 / 降 7 照乐谱写法，不靠 preferFlat 猜）、
+  `import.ts` 一个 `<measure>` = 一个 `Bar`，时间轴照 `<duration>` / `<backup>` / `<forward>` 走，
+  按 32 分网格取整**绝对位置**（不取整时值，误差不累积）。只取选中声部第 1 谱表的主声部，和弦取最高音，
+  倚音 / 打击乐跳过；移调乐器按 `<transpose>` 换成实际音高；小调写关系大调的 1=；三连音按记号时值 + 三连音标记
+  （模型里三连音只是显示记号）；弱起小节前补休止；反复记号保留，跳房子 / D.C. / 中途转调 / 变拍 / 变速不保留。
+  丢掉或改动的内容全部进 `warnings`，对话框逐条列出。导入后跑一遍记号精简（与 MIDI 导入相同）。
+- **MusicXML 导出**（`musicxml/export.ts`，`exportScoreToMusicXml(score)`）：score-partwise 4.0、单声部单谱表、
+  divisions = 48（覆盖附点 32 分与三连音 32 分）。一个 `Bar` = 一个 `<measure>`；增时线并进前一个音
+  （与 `barBeatLength` 同一规则），写不成单个「类型 + 附点」的时值贪心拆开并用连音线接；
+  模型的 `tie`（与**前一个**音相连）往后看一个音，写成前一个音的 `<tie type="start">`，`<tie>` 与 `<tied>` 都写，
+  不同音高之间的 tie 不写；圆滑线复用排版的 `slurGroups`；三连音写成真 3:2 连音（`<time-modification>`，
+  时长取记号的 2/3）——与导入对称，打谱软件里小节长度正确，但与本应用的播放 / MIDI 导出（三连音只是显示记号）
+  有差异。音名走 `pitch.ts` 的 `mappingToXmlPitch`（从调主字母数度数）；调号五度数超出 ±7 的调（`G#` `D#` `A#`）
+  换异名同音调拼写（`spellingTonic`）。页眉写 `<work-title>` + `<creator>` + 带坐标的 `<credit>`；演唱没有标准字段，
+  写成副标题 credit 的第二行「演唱 ×××」（MuseScore 把标题下所有居中 credit 并进同一个副标题框，单独一条会叠字），
+  导入时按「演唱」开头的行拆回；MuseScore 重存会把多行 credit 拆成几个 `<credit-words>`、换行留在前一段末尾，
+  导入按两侧有无换行决定用换行还是空格接。末尾空小节不导出，中间空小节写整小节休止；平均音高低于 G3 用低音谱号。
+  已用 MuseScore 4.7 验证：导出 → MuseScore 打开重存 → 本应用导入，记号 / 歌词 / 页眉 / 反复逐项一致。
 
 ---
 
@@ -365,6 +388,8 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
 4. **M4 导出**：JSON、MIDI、SVG、PNG、文本（五种全做）+ 浏览器打印。✅
 5. **M5 打磨**：slur/tie、三连音、反复、键盘快捷键、响应式布局、字号缩放、页眉排版。✅
 6. **M6 导入与记号精简**：MIDI 导入（多轨 / 量化 / 间隙 / 歌词）、连音线与休止符合并、全曲移调。✅
+7. **M7 MusicXML**：导入（`.musicxml` / `.xml` / `.mxl`，声部 / 歌词段 / 调可选）✅；导出（`.musicxml`）✅。
+8. **M8 页面视图**：纸张版式 / 分页 / 打印 ✅；手动换行换页 ✅；逐行列宽（密集小节不再拖累全曲）✅。
 
 ---
 
@@ -393,8 +418,8 @@ type LayoutResult = { systems: System[]; width; height; scale; header?: LayoutHe
   小节线不穿歌词）——回归见 `tests/layout-ink.test.ts`、`tests/lyric-layout.test.ts`。
 - [x] 播放音准正确（`1=G` 时 `1` 弹 G），休止符逐拍高亮，长音响满时值——
   见 `tests/player.test.ts`、`tests/audio-envelope.test.ts`、`tests/midi-octave.test.ts`。
-- [x] 四种导出文件均可被对应工具打开：`.mid` 给 MIDI 播放器 / 打谱软件、PNG 给图片查看器、
-  文本可 round-trip 导入、JSON 可重新载入（MusicXML 未实现）。
+- [x] 导出文件均可被对应工具打开：`.mid` 给 MIDI 播放器 / 打谱软件、`.musicxml` 给 MuseScore 等打谱软件、
+  PNG 给图片查看器、文本可 round-trip 导入、JSON 可重新载入——见 `tests/musicxml-export.test.ts`。
 - [x] 撤销重做稳定；刷新页面工程不丢（localStorage）。
 - [x] 小节拍数守恒：任何改事件的编辑后 `barBeatLength(bar) == measureBeats(timeSig)`
   （`tests/tie-compact.test.ts`、`tests/layout.test.ts` 都这么核对）。

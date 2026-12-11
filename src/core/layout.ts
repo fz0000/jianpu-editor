@@ -3,11 +3,11 @@ import {
   durationBeats,
   isNote,
   makeBar,
-  measureBeats,
   noteBeats,
   restBeats,
   type Accidental,
   type Bar,
+  type BarBreak,
   type BarlineKind,
   type Degree,
   type Duration,
@@ -17,6 +17,7 @@ import {
   type TimeSignature,
 } from './model';
 import { formatTonic } from './constants';
+import { MM_TO_PX, paperMm, type PageSetup } from './page';
 import {
   ACCIDENTAL_UP,
   ACCIDENTAL_W,
@@ -24,6 +25,7 @@ import {
   BARLINE_LYRIC_GAP,
   BARLINE_MIN_BELOW,
   BARLINE_TOP_ABOVE,
+  BAR_NUMBER_CLEARANCE,
   BAR_PADDING,
   belowStack,
   CAP_HEIGHT,
@@ -45,9 +47,13 @@ import {
   inkHalfRight,
   LEFT_MARGIN,
   LYRIC_FONT_SIZE,
+  LYRIC_GAP,
+  NOTE_GAP,
   lyricBaseline,
   lyricWidth,
+  PAGE_NUMBER_FONT_SIZE,
   RIGHT_MARGIN,
+  SCORE_BOTTOM_PAD,
   SUBTITLE_FONT_SIZE,
   SYSTEM_GAP,
   SYSTEM_TOP_PAD,
@@ -113,30 +119,27 @@ export interface NoteBlock {
 export interface BarSlot {
   barIndex: number;
   x: number;
-  /** 小节宽度：行内宽度按每行小节数平分（每行内小节宽度相同） */
+  /** 小节宽度：行内平分，只有放不下自己的密集小节才向同行的邻居借 */
   width: number;
-  /**
-   * 拍份列宽（拍份单位：四分音符 = 1 列，八分音符 = 0.5 拍份）。
-   * 全曲所有小节共用同一套列宽 → 节拍网格在整页处处对齐。
-   */
+  /** 各拍份的列宽：平常等宽，一拍里塞不下时那一拍加宽 */
   slotWidths: number[];
-  /** 平均拍份宽度 = 小节内容宽 / 拍份数（列宽不等宽时只是均值，定位请用 slotPosition） */
+  /** 平均拍份宽度 = 小节内容宽 / 拍份数（定位请用 slotPosition） */
   slotWidth: number;
+  /** 拍份坐标 → 内容内 x 的折线：拐点在每个拍份边界与每个记号起点，t 递增 */
+  grid: { t: number; x: number }[];
   leftBarline: BarlineKind;
   rightBarline: BarlineKind;
 }
 
-/**
- * 小节内拍份坐标 t（四分音符 = 1，可含小数）→ 相对小节内容左边缘的 x 偏移。
- * 列宽非等宽，故按列累加、列内线性插值。
- */
-export function slotPosition(slot: BarSlot, t: number): number {
-  const count = slot.slotWidths.length;
-  if (count === 0) return 0;
-  const j = Math.max(0, Math.min(count - 1, Math.floor(t + 1e-9)));
-  let x = 0;
-  for (let k = 0; k < j; k += 1) x += slot.slotWidths[k];
-  return x + (Math.min(t, count) - j) * slot.slotWidths[j];
+/** 小节内拍份坐标 t（四分音符 = 1，可含小数）→ 相对小节内容左边缘的 x 偏移（拐点间线性插值） */
+export function slotPosition(slot: Pick<BarSlot, 'grid'>, t: number): number {
+  const { grid } = slot;
+  for (let k = 1; k < grid.length; k += 1) {
+    const a = grid[k - 1];
+    const b = grid[k];
+    if (t <= b.t + 1e-9) return a.x + ((t - a.t) / (b.t - a.t)) * (b.x - a.x);
+  }
+  return grid[grid.length - 1].x;
 }
 
 export interface Barline {
@@ -174,6 +177,8 @@ export interface BarNumberLabel {
 export interface SystemLayout {
   index: number;
   startBarIndex: number;
+  /** 本行由手动换行 / 换页起头（第一行恒为 undefined） */
+  breakBefore?: BarBreak;
   barSlots: BarSlot[];
   blocks: NoteBlock[];
   barlines: Barline[];
@@ -208,19 +213,42 @@ export interface HeaderLayout {
   height: number;
 }
 
+/** 一页：渲染层每页画一个 SVG。连续视图也是「一页」，只是高度不限 */
+export interface PageLayout {
+  index: number;
+  /** 本页的谱行，y 为谱行顶边的页面坐标 */
+  systems: { system: SystemLayout; y: number }[];
+  /** 页眉带顶边的页面坐标；null = 本页没有页眉（只有第一页有） */
+  headerY: number | null;
+  /** 页码；连续视图与单页谱面不画 */
+  pageNumber: { text: string; x: number; y: number; fontSize: number } | null;
+}
+
 export interface LayoutResult {
   systems: SystemLayout[];
-  /** 页眉（标题 / 演唱 / 词曲作者 / 调号拍号速度）：第一行谱表从 header.height 开始 */
+  /** 页眉（标题 / 演唱 / 词曲作者 / 调号拍号速度）：画在第一页，第一行谱表排在它下方 */
   header: HeaderLayout;
-  /** 谱面宽 / 高：标准字号下的 SVG 用户单位（屏幕像素 = 本值 × scale，见 scaledSize） */
+  pages: PageLayout[];
+  /** 谱行左边缘（谱面左边距）的页面坐标 */
+  marginLeft: number;
+  /** **一页**的宽 / 高：标准字号下的 SVG 用户单位（屏幕像素 = 本值 × scale，见 scaledSize） */
   width: number;
   height: number;
-  /** 字号缩放系数（meta.fontSize / FONT_SIZE）：渲染层按它整体放大谱面 */
+  /** 是否按纸张排版（true 时 width / height 就是纸张尺寸，或长图的纸宽） */
+  paged: boolean;
+  /** 缩放系数（meta.fontSize / FONT_SIZE，纸上排不下一小节时再缩）：渲染层按它整体放大谱面 */
   scale: number;
 }
 
+export interface LayoutOptions {
+  /** 页面设置，默认取 meta.page；打印时传 printPage(meta.page)（连续视图也要落到纸上） */
+  page?: PageSetup;
+  /** 按纸宽换行但不分页：导出 PNG / SVG 长图用 */
+  continuous?: boolean;
+}
+
 /**
- * 谱面在屏幕上的实际尺寸（CSS 像素）：排版尺寸（标准字号单位）× 字号系数。
+ * 一页谱面在屏幕上的实际尺寸（CSS 像素）：排版尺寸（标准字号单位）× 字号系数。
  * SVG 的 viewBox 用 width/height（标准单位），width/height 属性用本结果，
  * 浏览器便整体缩放矢量内容——数字、线宽、八度点、歌词等比放大。
  */
@@ -291,7 +319,11 @@ function pushColumn(items: HeaderText[], col: HeaderColumn): void {
  * 窄页下左右两栏彼此相撞时把右栏整栏下移到左栏之下，页眉带随之变高，
  * 谱表整体下移 —— 不裁剪、不重叠。
  */
-export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
+export function layoutHeader(
+  score: Score,
+  pageWidth: number,
+  margins: { left: number; right: number } = { left: LEFT_MARGIN, right: RIGHT_MARGIN },
+): HeaderLayout {
   const meta = score.meta;
   const items: HeaderText[] = [];
   const cx = pageWidth / 2;
@@ -355,7 +387,7 @@ export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
       { role: 'tempo', text: `♩=${meta.tempo}` },
     ],
     top: bandTop,
-    x: LEFT_MARGIN,
+    x: margins.left,
     anchor: 'start',
     width: 0,
   };
@@ -368,7 +400,7 @@ export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
   const right: HeaderColumn = {
     lines: credits,
     top: bandTop,
-    x: pageWidth - RIGHT_MARGIN,
+    x: pageWidth - margins.right,
     anchor: 'end',
     width: credits.reduce((acc, l) => Math.max(acc, textWidth(l.text, HEADER_META_FONT_SIZE)), 0),
   };
@@ -422,7 +454,7 @@ function blockNaturalWidth(e: ScoreEvent, dashBeats: number, showLyrics: boolean
   // ① 音节的右半边要留在盒内；② 相邻音节的中心相距正好等于记号盒宽（两者中心都取
   // 各自盒子的同一偏移），所以盒宽还须 >= 整个音节宽，相邻音节才不会互相压字。
   // 只有「记号盒必须撑住记号」的场合才用到这两项（见 isStrictBox）；
-  // 其余场合由 columnMins 的相邻记号中心距约束给出，短音符不必为歌词撑宽整张谱面。
+  // 其余场合由 centerGap 的相邻记号中心距约束给出，短音符不必为歌词撑宽整张谱面。
   if (showLyrics && e.lyric) {
     const accExtra = e.accidental !== 'natural' ? ACCIDENTAL_W : 0;
     const lw = lyricWidth(e.lyric);
@@ -438,15 +470,24 @@ function eventBeats(e: ScoreEvent, lastNote: NoteEvent | null): number {
   return lastNote ? durationBeats(lastNote.duration) : 1;
 }
 
-/** 每小节的拍份数：拍号分子拍数，但至少容纳超量小节内容（所有小节共用同一拍份数） */
-function beatCountOfBars(bars: Bar[], ts: TimeSignature): number {
-  const beatSize = 4 / ts.den;
-  let maxBeats = measureBeats(ts);
-  for (const bar of bars) maxBeats = Math.max(maxBeats, barBeatLength(bar));
-  return Math.max(1, Math.max(ts.num, Math.ceil(maxBeats / beatSize - 1e-9)));
+/** 小节内容占几个拍份（不足一拍的零头进位）；空小节为 0 */
+function contentBeats(bar: Bar, beatSize: number): number {
+  return Math.ceil(barBeatLength(bar) / beatSize - 1e-9);
+}
+
+/**
+ * 全曲共用的拍份数 = 拍号拍数；所有小节都不满时取最长的那个（否则每小节右侧都空一截）。
+ * 超拍的小节**不**算在内：它自己多开几列（见 measureBar），不能让整首歌陪着它空出那几拍。
+ */
+function sharedBeatCount(bars: Bar[], ts: TimeSignature): number {
+  const full = Math.max(1, Math.round(ts.num));
+  const longest = bars.reduce((acc, bar) => Math.max(acc, contentBeats(bar, 4 / ts.den)), 0);
+  return longest > 0 ? Math.min(full, longest) : full;
 }
 
 interface BarPlan {
+  /** 本小节的拍份数（列数）：一般等于全曲共用的拍份数，超拍的小节更多 */
+  beatCount: number;
   /** 每记号起始拍份（拍份 = 拍号 denominator unit） */
   start: number[];
   /** 每记号拍份长度 */
@@ -461,7 +502,9 @@ interface BarPlan {
   lyricW: number[];
   /** 该记号是否真写出附点（满两拍以上的音符把附点摊进延长线，不写附点） */
   dotted: boolean[];
-  /** 该记号的记号盒必须撑住记号本身（列宽须按时值摊算），见 columnMins */
+  /** 记号本身的墨迹半宽（不含附点 / 升降号 / 歌词） */
+  half: number[];
+  /** 该记号的记号盒必须撑住记号本身，见 isStrictBox */
   strict: boolean[];
 }
 
@@ -480,6 +523,7 @@ function planBar(
   const acc: number[] = [];
   const lyricW: number[] = [];
   const dotted: boolean[] = [];
+  const half: number[] = [];
   const strict: boolean[] = [];
   let cursor = 0;
   let lastNote: NoteEvent | null = null;
@@ -495,20 +539,21 @@ function planBar(
     acc.push(e.kind === 'note' && e.accidental !== 'natural' ? ACCIDENTAL_W : 0);
     lyricW.push(showLyrics && e.kind === 'note' ? lyricWidth(e.lyric) : 0);
     dotted.push(e.kind !== 'dash' && e.dotted && dashes === 0);
+    half.push((e.kind === 'dash' ? DASH_W : DIGIT_W) / 2);
     strict.push(isStrictBox(e, dashes, i, events.length));
     cursor += len;
     if (e.kind === 'note') lastNote = e;
     else if (e.kind === 'rest') lastNote = null;
   });
-  return { start, span, beat, natural, acc, lyricW, dotted, strict };
+  return { beatCount, start, span, beat, natural, acc, lyricW, dotted, half, strict };
 }
 
 /**
- * 记号盒「必须撑住记号」的场合（列宽须按该记号的时值摊算）：
+ * 记号盒「必须撑住记号」的场合（盒宽 >= 自然宽度）：
  * ① 小节末记号——盒宽不足会越出小节线（顺带保证跨小节的两个记号中心距 >= 一个数字宽 + 留白）；
  * ② 带延长线的长音与显式延长线——每根横线各占一拍（`dashSplitSlots` 落在拍份网格上）；
  * ③ 拆成若干「0」的二分 / 全休止符——每个「0」各占一拍（`restSplitSlots`）。
- * 其余记号只受「相邻记号墨迹不相撞」约束（见 columnMins），不必撑满自己那格。
+ * 其余记号只受「相邻记号墨迹不相撞」约束（见 centerGap），不必撑满自己那格。
  */
 function isStrictBox(e: ScoreEvent, dashes: number, index: number, count: number): boolean {
   if (index === count - 1) return true;
@@ -528,51 +573,170 @@ function isStrictBox(e: ScoreEvent, dashes: number, index: number, count: number
  * 得为它的升降号腾出位置）。
  */
 function centerGap(plan: BarPlan, i: number): number {
-  const leftOfNext = Math.max(plan.acc[i + 1] + DIGIT_W / 2, plan.lyricW[i + 1] / 2);
-  return inkHalfRight(plan.lyricW[i], plan.dotted[i]) + leftOfNext + plan.acc[i] - plan.acc[i + 1];
+  const leftOfNext = Math.max(plan.acc[i + 1] + plan.half[i + 1], plan.lyricW[i + 1] / 2);
+  const right = Math.max(plan.half[i], inkHalfRight(plan.lyricW[i], plan.dotted[i]));
+  // 再留一条缝：相邻两个音节挨着会读成一个词，拍内的短音符挨着会读成一个多位数
+  const sung = plan.lyricW[i] > 0 && plan.lyricW[i + 1] > 0;
+  const air = sung ? LYRIC_GAP : plan.span[i] < 1 ? NOTE_GAP : 0;
+  return right + leftOfNext + air + plan.acc[i] - plan.acc[i + 1];
 }
 
 /**
- * 拍份列宽需求（每列一个数），两类约束取最大：
- * ① 记号盒需求（`isStrictBox` 的场合）：自然宽度 / 它占的拍份数；
- * ② 相邻记号墨迹不相撞：中心距下限 / 两者的拍份间距，摊到两者之间的每一列。
- *
- * ② 取代旧版「每个记号都要撑满自己那格」的按时值摊算：32 分音符只占 1/8 拍份，
- * 照 ① 摊算会把全曲的拍份列宽撑到 8 倍（一个带长歌词音节的八分音符同理：
- * 音节宽 49.5 / 半拍 = 99），而它后面跟着的四分音符根本用不着那么宽——
- * 简谱里短时值音符靠下划线连成紧凑的一串，读作一串而不是各占一格。
- * 未被任何记号触及的列需求为 0 → 稀疏小节不被整小节撑宽，每行装得下更多小节。
- * 注意：这里只是「每列各自的需求」，layoutScore 会取全局最大值统一成全曲同一套列宽。
+ * 把 total 按 weights 的比例分给各项，但每项不少于 mins：先按比例分，分不到下限的就给它下限，
+ * 剩下的再按比例分给其余各项。total 连下限都凑不齐时原样返回下限（总和会超过 total）。
+ * 排版的三层都用它：一行分给各小节 → 小节分给各拍 → 一拍分给各记号。
  */
-function columnMins(plans: BarPlan[], beatCount: number): number[] {
-  const mins = new Array<number>(beatCount).fill(0);
-  const col = (t: number): number => Math.max(0, Math.min(beatCount - 1, Math.floor(t + 1e-9)));
-  const cover = (from: number, to: number, per: number): void => {
-    for (let j = from; j < to; j += 1) mins[j] = Math.max(mins[j], per);
-  };
-  for (const plan of plans) {
-    const n = plan.start.length;
-    for (let i = 0; i < n; i += 1) {
-      if (!plan.strict[i]) continue;
-      // planBar 保证 span > 0（空时值记为 0.25），记号至少触及一列
-      const from = col(plan.start[i]);
-      const to = Math.max(
-        from + 1,
-        Math.min(beatCount, Math.ceil(plan.start[i] + plan.span[i] - 1e-9)),
-      );
-      cover(from, to, plan.natural[i] / plan.span[i]);
-    }
-    for (let i = 0; i + 1 < n; i += 1) {
-      // 相邻记号的拍份间距 = 前一个记号的盒宽（planBar 按累计拍数排开，不会重合）
-      const delta = plan.start[i + 1] - plan.start[i];
-      if (delta <= 1e-9) continue;
-      const from = col(plan.start[i]);
-      cover(from, Math.max(from + 1, Math.min(beatCount, col(plan.start[i + 1]) + 1)),
-        centerGap(plan, i) / delta);
-    }
+export function distribute(mins: number[], weights: number[], total: number): number[] {
+  const pinned = mins.map(() => false);
+  for (;;) {
+    let rest = total;
+    let weight = 0;
+    mins.forEach((min, i) => {
+      if (pinned[i]) rest -= min;
+      else weight += weights[i];
+    });
+    const unit = weight > 0 ? rest / weight : 0;
+    let changed = false;
+    mins.forEach((min, i) => {
+      if (!pinned[i] && unit * weights[i] < min - 1e-9) {
+        pinned[i] = true;
+        changed = true;
+      }
+    });
+    if (!changed) return mins.map((min, i) => (pinned[i] ? min : unit * weights[i]));
   }
-  return mins;
 }
+
+/** 一个小节的宽度需求 */
+interface BarMetrics {
+  plan: BarPlan;
+  /** 拐点的拍份坐标（递增，首 0 尾 beatCount）：每个拍份边界 + 每个记号起点 */
+  points: number[];
+  /** 相邻拐点之间的宽度下限（比 points 少一项） */
+  needs: number[];
+  /** 每个拍份的宽度下限 */
+  colNeeds: number[];
+  /** 放得下的最小宽度：各拍各取所需，再窄记号就相撞了 */
+  min: number;
+  /** 每拍等宽时的宽度：节拍网格不变形。有一拍特别密时它会比 min 大得多 */
+  even: number;
+}
+
+/**
+ * 量一个小节。相邻记号（及必须撑住的记号盒）的宽度需求，按时值摊到它跨过的拐点区间上；
+ * 一拍的需求 = 拍内各区间**之和**。
+ *
+ * 旧模型取的是「需求 / 时值占比」的最大值，且全曲共用：一个带音节的十六分音符要 28 宽，
+ * 除以 1/4 拍就成了 112，于是全曲每一拍都 112 宽——A4 上最小字号也只排得下两小节。
+ */
+function measureBar(plan: BarPlan): BarMetrics {
+  const n = plan.start.length;
+  const raw = [...plan.start];
+  for (let j = 0; j <= plan.beatCount; j += 1) raw.push(j);
+  const points = raw
+    .filter((t) => t <= plan.beatCount + 1e-9)
+    .sort((a, b) => a - b)
+    .filter((t, k, all) => k === 0 || t - all[k - 1] > 1e-9);
+
+  const needs = new Array<number>(points.length - 1).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    const from = plan.start[i];
+    const to = i + 1 < n ? plan.start[i + 1] : from + plan.span[i];
+    const gap = i + 1 < n ? centerGap(plan, i) : 0;
+    const need = Math.max(gap, plan.strict[i] ? plan.natural[i] : 0);
+    needs.forEach((_, k) => {
+      const dt = Math.min(points[k + 1], to) - Math.max(points[k], from);
+      if (dt > 1e-9) needs[k] = Math.max(needs[k], (need * dt) / (to - from));
+    });
+  }
+
+  const colNeeds = new Array<number>(plan.beatCount).fill(0);
+  needs.forEach((need, k) => {
+    colNeeds[columnAt(points[k], plan.beatCount)] += need;
+  });
+  const padding = BAR_PADDING * 2;
+  return {
+    plan,
+    points,
+    needs,
+    colNeeds,
+    min: padding + Math.max(DIGIT_W, colNeeds.reduce((sum, w) => sum + w, 0)),
+    even: padding + plan.beatCount * Math.max(DIGIT_W, ...colNeeds),
+  };
+}
+
+function columnAt(t: number, beatCount: number): number {
+  return Math.max(0, Math.min(beatCount - 1, Math.floor(t + 1e-9)));
+}
+
+/** 把小节内容宽度分给各拍、再分给拍内各记号；宽裕时处处等比 = 节拍网格 */
+function placeBar(m: BarMetrics, contentWidth: number): { slotWidths: number[]; grid: BarSlot['grid'] } {
+  const { points, needs, colNeeds, plan } = m;
+  const slotWidths = distribute(colNeeds, colNeeds.map(() => 1), contentWidth);
+  const grid: BarSlot['grid'] = [{ t: points[0], x: 0 }];
+  let x = 0;
+  slotWidths.forEach((width, j) => {
+    const ks = needs.flatMap((_, k) => (columnAt(points[k], plan.beatCount) === j ? [k] : []));
+    const widths = distribute(
+      ks.map((k) => needs[k]),
+      ks.map((k) => points[k + 1] - points[k]),
+      width,
+    );
+    ks.forEach((k, idx) => {
+      x += widths[idx];
+      grid.push({ t: points[k + 1], x });
+    });
+  });
+  return { slotWidths, grid };
+}
+
+const sumOf = (values: number[]): number => values.reduce((sum, v) => sum + v, 0);
+
+/** 按每行 perLine 小节切行，遇到手动断点提前断行、之后从头数 */
+function chunkBars(bars: Bar[], perLine: number): number[][] {
+  const groups: number[][] = [];
+  bars.forEach((bar, i) => {
+    const group = groups[groups.length - 1];
+    if (!group || group.length >= perLine || bar.breakBefore) groups.push([i]);
+    else group.push(i);
+  });
+  return groups;
+}
+
+/**
+ * 每行最多几小节：不超过 limit，且**绝大多数**行都放得下的最大值。
+ * 允许少数行（至多四分之一）放不下——挤一挤或由 splitGroup 对半拆开，
+ * 免得一两个特别密的小节拖累整首歌。
+ * @param uniform 「放得下」按小节等宽算（每个小节都不超过平分的宽度）；否则按总宽算，行内可以互相借
+ */
+function fitPerLine(
+  bars: Bar[],
+  widths: number[],
+  available: number,
+  limit: number,
+  uniform = false,
+): number {
+  const max = Math.min(limit, bars.length, Math.floor(available / Math.min(...widths)));
+  for (let n = max; n > 1; n -= 1) {
+    const groups = chunkBars(bars, n);
+    const over = groups.filter((g) => {
+      const ws = g.map((i) => widths[i]);
+      return (uniform ? Math.max(...ws) * n : sumOf(ws)) > available + 1e-6;
+    }).length;
+    if (over <= groups.length / 4) return n;
+  }
+  return 1;
+}
+
+/** 放不下的一行对半拆开：4 小节拆成 2 + 2，后面的行仍从乐句开头起 */
+function splitGroup(group: number[], widths: number[], available: number): number[][] {
+  if (group.length === 1 || sumOf(group.map((i) => widths[i])) <= available + 1e-6) return [group];
+  const half = Math.ceil(group.length / 2);
+  return [group.slice(0, half), group.slice(half)].flatMap((g) => splitGroup(g, widths, available));
+}
+
+/** 简谱最常见的一行小节数：凑不满 4 小节时，宁可让密集的那一拍变宽，也不再减少每行小节数 */
+const PHRASE_BARS = 4;
 
 function underlinesFor(d: Duration): number {
   switch (d) {
@@ -706,80 +870,74 @@ function computeExtents(
 
 /**
  * 排版引擎：把 bar 序列按可用宽度切成若干视觉行（system）。
- * 全曲共用一套拍份列宽 → 节拍网格在整页处处对齐；
- * 小节宽度 = 行宽度 / 每行小节数（每行内小节宽度相同）；
- * 每行小节数 = 可用宽度 / 小节自然宽度，即每行尽可能多的小节。
+ * 行内小节等宽、小节内每拍等宽 → 节拍网格在整页上下对齐；放不下的密集小节只影响它所在的那一行
+ * （向同行的邻居借宽度，还不够就把这一行对半拆开）。
+ * 手动换行 / 换页（Bar.breakBefore）处提前断行，之后从头数起。
  */
-export function layoutScore(score: Score, containerWidth: number): LayoutResult {
+export function layoutScore(score: Score, containerWidth: number, options: LayoutOptions = {}): LayoutResult {
+  const page = options.page ?? score.meta.page;
+  const paper = paperMm(page);
   const bars = score.bars.length > 0 ? score.bars : [makeBar([])];
   const ts = score.meta.timeSig;
   // 谱面字号：排版在「容器宽度 / 字号系数」内进行，单位仍是标准字号下的用户单位，
   // 于是字号越大每行装得下的小节越少（谱面自动重排）；渲染层再把整张谱面按系数整体
   // 放大（见 render.ts 的 scaledSize），排版与渲染的几何逻辑不必随字号改动。
   const fontScale = fontScaleFor(score.meta.fontSize);
-  const available = Math.max(240, containerWidth / fontScale - LEFT_MARGIN - RIGHT_MARGIN);
 
-  // 0) 拍份网格：所有小节共用同一拍份数与同一套列宽（每小节内节拍宽度相同）
+  // 0) 逐小节量宽度需求
   const beatSize = 4 / ts.den;
-  const beatCount = beatCountOfBars(bars, ts);
+  const sharedBeats = sharedBeatCount(bars, ts);
   // 一拍对应的四分音符拍数：复合拍子（x/8）里一拍是附点四分音符
   const dashBeats = ts.den % 8 === 0 ? 1.5 : beatSize;
+  const plans = bars.map((bar) => {
+    const beats = Math.max(sharedBeats, contentBeats(bar, beatSize));
+    return planBar(bar, beats, beatSize, dashBeats, score.meta.showLyrics);
+  });
+  // 小节首的长音节（拉丁单词、一音多字）会向左越过小节线，由前一小节的末记号让出来
+  plans.forEach((plan, i) => {
+    const next = plans[i + 1];
+    if (!next || plan.natural.length === 0 || next.natural.length === 0) return;
+    const overhang = next.lyricW[0] / 2 - (BAR_PADDING + next.acc[0] + DIGIT_W / 2);
+    plan.natural[plan.natural.length - 1] += Math.max(0, overhang);
+  });
+  const metrics = plans.map(measureBar);
+  const minWidths = metrics.map((m) => m.min);
+  const evenWidths = metrics.map((m) => m.even);
 
-  const plans: BarPlan[] = bars.map((bar) =>
-    planBar(bar, beatCount, beatSize, dashBeats, score.meta.showLyrics),
-  );
-  // 列宽需求 = 落在该列的记号自然宽度 / 跨越列数（记号内不溢出）；
-  // 无记号触及的列为 0 → 小节自然宽度只随实际记号增长，稀疏小节不被整小节撑宽
-  const colReq = columnMins(plans, beatCount);
-  // 全曲统一列宽：任一密集小节决定整谱的拍份宽度。
-  // 逐列各取所需会让「混进八分 / 十六分音符的那一列」被拉宽数倍（八分音符占半拍，
-  // 需求 = 记号宽 / 0.5 = 两倍），于是同一时值的四分音符在不同小节里宽度不一——
-  // 欢乐颂第 4 小节「3. 2/」里的八分音符把第 2 列撑成第 1、3 列的两倍宽即是此例。
-  // 取全局最大值后：同时值记号处处等宽，节拍网格在整页处处对齐。
-  const uniformCol = colReq.reduce((acc, w) => Math.max(acc, w), 0);
-  const colMin = colReq.map((w) => (w > 0 ? uniformCol : 0));
-  const contentNatural = colMin.reduce((sum, w) => sum + w, 0);
-  // 小节自然宽度 = 各列下限之和 + 左右小节线留白
-  const barNatural = BAR_PADDING * 2 + contentNatural;
+  // 行宽：连续视图取容器宽度；页面视图取纸宽减页边距（与窗口无关 → 换行不随窗口变）。
+  // 纸张没有横向滚动条可用，一小节比纸还宽时把整张谱面再缩小到放得下
+  const marginPx = page.marginMm * MM_TO_PX;
+  const paperContentPx = paper ? paper.width * MM_TO_PX - marginPx * 2 : 0;
+  const viewScale = paper ? Math.min(fontScale, paperContentPx / Math.max(...minWidths)) : fontScale;
+  const available = paper
+    ? paperContentPx / viewScale
+    : Math.max(240, containerWidth / viewScale - LEFT_MARGIN - RIGHT_MARGIN);
+  const margins = paper
+    ? { left: marginPx / viewScale, right: marginPx / viewScale }
+    : { left: LEFT_MARGIN, right: RIGHT_MARGIN };
 
-  const barsPerLine = Math.max(0, Math.round(score.meta.barsPerLine || 0));
-  // 每行小节数上限：按可用宽度 / 小节自然宽度，记号内不溢出
-  const fitPerLine = Math.max(1, Math.floor(available / barNatural));
-  // 每行小节数：用户设置（不超过上限）或按可用宽度取最大；不超过小节总数
-  const perLine =
-    Math.max(1, Math.min(barsPerLine > 0 ? barsPerLine : fitPerLine, fitPerLine, bars.length));
+  // 1) 切行。先按「每拍等宽」的宽度看一行排得下几小节；一行凑不满一个乐句（4 小节）时，
+  //    改按最小宽度再试——节拍网格在密集处略有变形，好过一行只剩一两小节。
+  //    用户固定了每行小节数时，挤得下就照办。
+  //    连续视图少排一小节无所谓，所以要求小节处处等宽；纸上要凑 4 的倍数，
+  //    不是 8 就是 4，允许密集小节向邻居借一点宽度
+  const fixed = Math.max(0, Math.round(score.meta.barsPerLine || 0));
+  const even = fitPerLine(bars, evenWidths, available, Number.POSITIVE_INFINITY, !paper);
+  let perLine = even;
+  if (fixed > 0) perLine = fitPerLine(bars, minWidths, available, fixed);
+  else if (even < PHRASE_BARS) perLine = fitPerLine(bars, minWidths, available, PHRASE_BARS);
+  // 页面视图向下取 4 的倍数：一行 5 / 7 / 10 小节会把换行甩在乐句中间
+  else if (paper && even < bars.length) perLine = even - (even % PHRASE_BARS);
 
-  // 1) 切行：每行固定小节数（用户设置或按可用宽度），小节宽度按行内宽度平分
-  const groups: number[][] = [];
-  for (let i = 0; i < bars.length; i += perLine) {
-    const group: number[] = [];
-    const end = Math.min(i + perLine, bars.length);
-    for (let j = i; j < end; j += 1) group.push(j);
-    groups.push(group);
-  }
+  const groups: { bars: number[]; split: boolean }[] = chunkBars(bars, perLine).flatMap((chunk) => {
+    const parts = splitGroup(chunk, minWidths, available);
+    return parts.map((part) => ({ bars: part, split: parts.length > 1 }));
+  });
 
-  // 小节宽度：行宽度按每行小节数平分（每行内小节宽度相同）
-  // 窄容器内（小节自然宽度超过可用时）小节内不记号内溢出 → 允许横向滚动
-  const barWidth = Math.max(available / perLine, barNatural);
-  // 拍份列宽：小节内容宽度按各列自然下限等比放大（记号盒宽与时值成正比），
-  // 全曲共用同一套 → 同一拍在整页每一行、每一小节都落在同一横向位置
-  const contentWidth = barWidth - BAR_PADDING * 2;
-  const scale = contentNatural > 0 ? contentWidth / contentNatural : 0;
-  const even = contentNatural > 0 ? 0 : contentWidth / beatCount;
-  const colW: number[] = [];
-  const colX: number[] = [];
-  let colAcc = 0;
-  for (let j = 0; j < beatCount; j += 1) {
-    const w = contentNatural > 0 ? colMin[j] * scale : even;
-    colW.push(w);
-    colX.push(colAcc);
-    colAcc += w;
-  }
-  // 拍份坐标 t（四分音符 = 1，可含小数）→ 小节内容内的 x 偏移（按列累加 + 列内插值）
-  const slotAt = (t: number): number => {
-    const j = Math.max(0, Math.min(beatCount - 1, Math.floor(t + 1e-9)));
-    return colX[j] + (Math.min(t, beatCount) - j) * colW[j];
-  };
+  // 小节的标准宽度：行宽度按**最长一行**的小节数平分。不能按 perLine 分：
+  // 用户把每一行都手动断成 2 小节时，按 4 分就整篇只占左半边
+  const longest = groups.reduce((acc, g) => Math.max(acc, g.bars.length), 1);
+  const barWidth = available / longest;
 
   const systems: SystemLayout[] = [];
   const blockIndexById = new Map<string, BlockInfo>();
@@ -787,7 +945,18 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
   let lastNoteUnderlines = 0;
 
   for (let s = 0; s < groups.length; s += 1) {
-    const group = groups[s];
+    const group = groups[s].bars;
+    const mins = group.map((i) => minWidths[i]);
+    const evens = group.map((i) => evenWidths[i]);
+    // 拆开的行本来就是因为太挤，铺满整行；其余的短行（末行 / 手动断行）保持标准宽度、左对齐
+    const target = groups[s].split
+      ? available
+      : Math.min(available, Math.max(barWidth * group.length, sumOf(mins)));
+    // 各小节等宽；装不下「每拍等宽」的小节向邻居借，全行都不够时按需求的比例分
+    const barWidths =
+      sumOf(evens) <= target + 1e-6
+        ? distribute(evens, evens.map(() => 1), target)
+        : distribute(mins, evens, target);
     const barSlots: BarSlot[] = [];
     const blocks: NoteBlock[] = [];
     const barlines: Barline[] = [];
@@ -796,7 +965,10 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
     let x = 0;
     group.forEach((barIndex, slotIdx) => {
       const bar = bars[barIndex];
-      const plan = plans[barIndex];
+      const plan = metrics[barIndex].plan;
+      const width = barWidths[slotIdx];
+      const placed = placeBar(metrics[barIndex], width - BAR_PADDING * 2);
+      const slotAt = (t: number): number => slotPosition(placed, t);
       const isFirst = slotIdx === 0;
       const isLast = slotIdx === group.length - 1;
 
@@ -895,9 +1067,10 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
       barSlots.push({
         barIndex,
         x,
-        width: barWidth,
-        slotWidths: colW,
-        slotWidth: contentWidth / beatCount,
+        width,
+        slotWidths: placed.slotWidths,
+        slotWidth: (width - BAR_PADDING * 2) / plan.beatCount,
+        grid: placed.grid,
         leftBarline: bar.left,
         rightBarline: bar.right,
       });
@@ -908,7 +1081,7 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
       // 每小节右侧画小节线；行末普通小节线省略
       if (!isLast || bar.right === 'repeat-end' || bar.right === 'final') {
         barlines.push({
-          x: x + barWidth,
+          x: x + width,
           kind: bar.right === 'none' ? 'normal' : bar.right,
           top: 0,
           bottom: 0,
@@ -919,12 +1092,13 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
         barNumbers.push({ barIndex, x: x + 2 });
       }
 
-      x += barWidth;
+      x += width;
     });
 
     systems.push({
       index: systems.length,
       startBarIndex: group[0],
+      breakBefore: s > 0 ? bars[group[0]].breakBefore : undefined,
       barSlots,
       blocks,
       barlines,
@@ -1017,6 +1191,11 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
       topPad = Math.max(topPad, CAP_HEIGHT / 2 + clearance + arcLift(arc) + 4);
     }
     topPad = Math.max(topPad, 18) + SYSTEM_TOP_PAD;
+    // 小节号贴着谱行顶边：小节第一个记号顶着高音点 / 升降号时整行下移，免得叠在一起
+    for (const label of system.barNumbers) {
+      const first = system.blocks.find((b) => b.barIndex === label.barIndex);
+      if (first) topPad = Math.max(topPad, first.topExtent + BAR_NUMBER_CLEARANCE);
+    }
     bottomPad = Math.max(bottomPad, 18);
     system.topPad = topPad;
     system.bottomPad = bottomPad;
@@ -1051,20 +1230,72 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
   }
 
   const maxWidth = systems.reduce((acc, s) => Math.max(acc, s.width), 0);
-  const pageWidth = maxWidth + LEFT_MARGIN + RIGHT_MARGIN;
+  const pageWidth = paper ? (paper.width * MM_TO_PX) / viewScale : maxWidth + LEFT_MARGIN + RIGHT_MARGIN;
   // 页眉（歌曲信息）占一条带，谱表整体从 header.height 起排；页眉宽度取整页宽度，
   // 于是标题居中于谱面、左右栏分别贴左右边距（与图例的歌本版式一致）
-  const header = layoutHeader(score, pageWidth);
-  const totalHeight = systems.reduce((acc, s) => acc + s.height, 0) + Math.max(0, systems.length - 1) * SYSTEM_GAP;
+  const header = layoutHeader(score, pageWidth, margins);
+
+  // 6) 分页：连续视图（与长图）是一页到底。header.height 已含顶部留白 HEADER_TOP_PAD，
+  //    页面视图的顶部留白由页边距负责，所以把这一份扣掉
+  const marginY = marginPx / viewScale;
+  const headerY = paper ? marginY - HEADER_TOP_PAD : 0;
+  const bottomPad = paper ? marginY : SCORE_BOTTOM_PAD;
+  const pageHeight =
+    paper && !options.continuous ? (paper.height * MM_TO_PX) / viewScale : Number.POSITIVE_INFINITY;
+  const pages = paginate(systems, headerY + header.height, marginY, pageHeight - bottomPad).map(
+    (placed, index): PageLayout => ({ index, systems: placed, headerY: index === 0 ? headerY : null, pageNumber: null }),
+  );
+  if (pages.length > 1) {
+    for (const p of pages) {
+      p.pageNumber = {
+        text: `${p.index + 1} / ${pages.length}`,
+        x: pageWidth / 2,
+        y: pageHeight - bottomPad / 2,
+        fontSize: PAGE_NUMBER_FONT_SIZE,
+      };
+    }
+  }
+  const last = pages[0].systems[pages[0].systems.length - 1];
 
   return {
     systems,
     header,
+    pages,
+    marginLeft: margins.left,
     width: pageWidth,
-    // header.height 已含顶部留白；末尾 12 是谱面底部留白
-    height: header.height + totalHeight + 12,
-    scale: fontScale,
+    height: Number.isFinite(pageHeight) ? pageHeight : last.y + last.system.height + bottomPad,
+    paged: paper !== null,
+    scale: viewScale,
   };
+}
+
+/**
+ * 把谱行逐行码进页面：放不下或手动换页就换页，谱行不拆开。
+ * @param firstTop 第一页谱表的起始 y（页眉之下）
+ * @param top 其余各页的起始 y（上页边距）
+ * @param bottom 谱行底边的下限（下页边距）；连续视图传 Infinity（没有页，手动换页只当换行）
+ */
+export function paginate(
+  systems: SystemLayout[],
+  firstTop: number,
+  top: number,
+  bottom: number,
+): PageLayout['systems'][] {
+  const pages: PageLayout['systems'][] = [[]];
+  let y = firstTop;
+  for (const system of systems) {
+    const current = pages[pages.length - 1];
+    const full = y + system.height > bottom + 1e-6;
+    const manual = system.breakBefore === 'page' && Number.isFinite(bottom);
+    // 一行比整页还高时也得放下（空页不再换页），否则会无限开新页
+    if (current.length > 0 && (full || manual)) {
+      pages.push([]);
+      y = top;
+    }
+    pages[pages.length - 1].push({ system, y });
+    y += system.height + SYSTEM_GAP;
+  }
+  return pages;
 }
 
 function findPrevNote(bars: Bar[], barIndex: number, eventIndex: number) {
@@ -1098,10 +1329,11 @@ function collectNotes(bars: Bar[]): NoteRef[] {
 /**
  * 圆滑线分组：组内第一个音之后的每个音只要标记了 slur，就并入同一组。
  * 因此连续标记三个、四个……音符会得到一条覆盖整组的弧线。
+ * 导出 MusicXML（`musicxml/export.ts`）用同一条规则决定 `<slur>` 的起止，所以导出并泛型化。
  */
-function slurGroups(notes: NoteRef[]): NoteRef[][] {
-  const groups: NoteRef[][] = [];
-  let current: NoteRef[] = [];
+export function slurGroups<T extends { note: NoteEvent }>(notes: T[]): T[][] {
+  const groups: T[][] = [];
+  let current: T[] = [];
   for (const ref of notes) {
     if (current.length > 0 && ref.note.slur) {
       current.push(ref);

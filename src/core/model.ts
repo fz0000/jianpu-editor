@@ -1,10 +1,11 @@
 /**
  * 简谱乐谱数据模型。
  *
- * 逻辑上只存 bar（小节）序列，视觉行（system）由 layout 引擎按容器宽度实时计算。
+ * 逻辑上只存 bar（小节）序列，视觉行（system）由 layout 引擎按容器宽度（或纸张宽度）实时计算。
  */
 
 import { DEFAULT_FONT_SIZE } from './metrics';
+import { defaultPage, type PageSetup } from './page';
 
 export type Accidental = 'natural' | 'sharp' | 'flat';
 /** 时值用分母表示：1=全音符 2=二分 4=四分 8=八分 16=十六分 32=三十二分 */
@@ -70,11 +71,16 @@ export type ScoreEvent = NoteEvent | RestEvent | DashEvent;
 
 export type BarlineKind = 'none' | 'normal' | 'repeat-start' | 'repeat-end' | 'final';
 
+/** 手动断点：另起一行 / 另起一页（连续视图没有页，另起一页按换行处理） */
+export type BarBreak = 'line' | 'page';
+
 export interface Bar {
   id: string;
   events: ScoreEvent[];
   left: BarlineKind;
   right: BarlineKind;
+  /** 这一小节之前手动换行 / 换页（第 1 小节本来就在行首，写了也不起作用） */
+  breakBefore?: BarBreak;
 }
 
 export interface TimeSignature {
@@ -98,6 +104,8 @@ export interface Meta {
   showLyrics: boolean;
   showBarNumbers: boolean;
   barsPerLine: number;
+  /** 页面视图：选了纸张就按纸宽换行、按纸高分页；size = 'none' 为连续视图，见 core/page.ts */
+  page: PageSetup;
 }
 
 export interface Score {
@@ -199,6 +207,7 @@ export function defaultMeta(): Meta {
     showLyrics: true,
     showBarNumbers: true,
     barsPerLine: 0,
+    page: defaultPage(),
   };
 }
 
@@ -209,11 +218,12 @@ export function makeScore(meta: Partial<Meta> = {}, bars: Bar[] = []): Score {
 export function cloneScore(score: Score): Score {
   return {
     version: 1,
-    meta: { ...score.meta, tonic: { ...score.meta.tonic }, timeSig: { ...score.meta.timeSig } },
+    meta: { ...score.meta, tonic: { ...score.meta.tonic }, timeSig: { ...score.meta.timeSig }, page: { ...score.meta.page } },
     bars: score.bars.map((bar) => ({
       id: bar.id,
       left: bar.left,
       right: bar.right,
+      ...(bar.breakBefore && { breakBefore: bar.breakBefore }),
       events: bar.events.map((e) => ({ ...e })),
     })),
   };

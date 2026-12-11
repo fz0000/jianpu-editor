@@ -5,7 +5,7 @@ import { makeBar, makeDash, makeNote, makeScore, type Degree } from '../src/core
 import { parseJianpuText } from '../src/core/jianpu-text';
 import { odeToJoyScore } from '../src/samples';
 
-/** 6/8 示例曲：小节时值长短不一（含 5 拍小节），用来检验全局节拍网格 */
+/** 4/4 示例曲：小节时值长短不一（2 拍 / 4 拍），用来检验全局节拍网格 */
 const SAMPLE_TEXT = [
   '1 1 5 5 | 5 5 | 6 6 | 5 - | 4 4 | 3 3 | 2 2 | 1 - |',
   '1 1 5 5 | 5 5 | 6 6 | 5 - | 4 4 | 3 3 | 2 2 | 1 - |',
@@ -20,7 +20,7 @@ const SAMPLE_TEXT = [
 function sampleScore(showLyrics: boolean) {
   const parsed = parseJianpuText(SAMPLE_TEXT);
   return makeScore(
-    { timeSig: { num: 6, den: 8 }, showLyrics, showBarNumbers: true },
+    { timeSig: { num: 4, den: 4 }, showLyrics, showBarNumbers: true },
     parsed.bars,
   );
 }
@@ -40,8 +40,7 @@ describe('全局节拍网格排版', () => {
   it('整页共用同一套拍份列宽：同一拍在每一行、每一小节横向位置一致', () => {
     const layout = layoutScore(sampleScore(true), 945);
     const grid = layout.systems[0].barSlots[0].slotWidths;
-    // 拍份列 = 八分音符：示例小节最长 4 个四分音符 = 8 个拍份 → 全曲 8 列
-    expect(grid.length).toBeGreaterThanOrEqual(6);
+    expect(grid.length).toBe(4);
 
     for (const system of layout.systems) {
       for (const slot of system.barSlots) {
@@ -51,7 +50,7 @@ describe('全局节拍网格排版', () => {
 
     // 同一拍份坐标在不同小节里映射到同样的相对位置
     const slots = layout.systems[0].barSlots;
-    for (const t of [0, 1, 2, 3, 4, 5]) {
+    for (const t of [0, 0.5, 1, 2, 3, 4]) {
       const offsets = slots.map((s) => slotPosition(s, t));
       for (const off of offsets) expect(off).toBeCloseTo(offsets[0], 6);
     }
@@ -88,7 +87,7 @@ describe('全局节拍网格排版', () => {
     // 行宽铺满容器（不再出现「整页只排三小节 + 右侧大片空白」）
     expect(perLine * first.barSlots[0].width).toBeCloseTo(available, 6);
     expect(layout.width).toBeCloseTo(containerWidth, 6);
-    // 6/8 稀疏小节：整小节平分拍份宽度时只能排 3 小节，现按记号自然宽度排满
+    // 稀疏小节按记号自然宽度排满
     expect(perLine).toBeGreaterThanOrEqual(6);
   });
 

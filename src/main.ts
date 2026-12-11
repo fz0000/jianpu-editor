@@ -6,7 +6,7 @@ import { ScoreStore } from './core/document';
 import { parseJianpuText } from './core/jianpu-text';
 import { scaledSize } from './core/layout';
 import { DEFAULT_FONT_SIZE, FONT_SIZE_STEPS, fontSizeLabel, snapFontSize } from './core/metrics';
-import { barBeatLength, makeNote, measureBeats, type Accidental, type BarlineKind, type Duration, type Score } from './core/model';
+import { barBeatLength, makeNote, measureBeats, type Accidental, type BarBreak, type BarlineKind, type Duration, type Score } from './core/model';
 import { scoreToSvgString } from './core/render';
 import { effectiveKeyShift, intervalName, type TransposeMode } from './core/transpose';
 import { exportPng } from './io/export-image';
@@ -21,17 +21,21 @@ import {
   serializeScore,
 } from './io/json';
 import { exportScoreToMidi } from './midi/export';
+import { exportScoreToMusicXml } from './musicxml/export';
+import { readMusicXmlBytes } from './musicxml/mxl';
 import { emptyScore, twinkleScore } from './samples';
 import { NoteEditor } from './ui/editor';
 import { openHelpDialog } from './ui/helpDialog';
 import { openImportDialog } from './ui/importDialog';
 import { MetaPanel } from './ui/metaPanel';
+import { openMusicXmlDialog } from './ui/musicxmlDialog';
 import { ScoreView } from './ui/scoreView';
 import { dispatchEditKey, type EditKeyHandlers } from './ui/shortcuts';
 import { Toolbar, type ToolbarState } from './ui/toolbar';
 import { toast } from './ui/toast';
 import { openTransposeDialog } from './ui/transposeDialog';
 import { Transport } from './ui/transport';
+import { loadZoom, saveZoom, ZoomControl } from './ui/zoom';
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -43,6 +47,7 @@ class App {
   private readonly store: ScoreStore;
   private readonly view: ScoreView;
   private readonly toolbar: Toolbar;
+  private readonly zoomControl: ZoomControl;
   private readonly transport: Transport;
   private readonly metaPanel: MetaPanel;
   private readonly noteEditor: NoteEditor;
@@ -51,6 +56,7 @@ class App {
   private readonly statusInfo = $('status-info');
   private readonly dialogLayer = $('dialog-layer');
   private readonly midiInput = $('file-midi') as HTMLInputElement;
+  private readonly musicXmlInput = $('file-musicxml') as HTMLInputElement;
   private readonly jsonInput = $('file-json') as HTMLInputElement;
   private currentDuration: Duration = 4;
   private renderQueued = false;
@@ -64,6 +70,12 @@ class App {
     this.noteEditor = new NoteEditor(this.store);
     this.view = new ScoreView($('score-scroll'), this.store, {
       onBlockClick: (info) => this.noteEditor.open(info.barIndex, info.eventIndex, info.group),
+    });
+    this.view.setZoom(loadZoom());
+    this.zoomControl = new ZoomControl($('zoom-control'), (zoom) => {
+      this.view.setZoom(zoom);
+      saveZoom(zoom);
+      this.syncZoom();
     });
     this.metaPanel = new MetaPanel($('meta-panel'), this.store, {
       onImportText: (text) => this.importText(text),
@@ -89,6 +101,7 @@ class App {
       onInsertBar: () => this.store.insertBar(this.store.cursor.barIndex),
       onRemoveBar: () => this.store.removeBar(this.store.cursor.barIndex),
       onBarline: (kind: BarlineKind) => this.applyBarline(kind),
+      onBreak: (kind: BarBreak) => this.toggleBreak(kind),
       onCompactNotation: () => this.compactNotation(),
       onFontSize: (delta) => this.stepFontSize(delta),
       onUndo: () => this.store.undo(),
@@ -111,7 +124,13 @@ class App {
     this.metaPanel.bind();
     this.bindTopBar();
     this.bindKeyboard();
-    window.addEventListener('resize', () => this.view.render());
+    window.addEventListener('resize', () => {
+      this.view.resize();
+      this.syncZoom();
+    });
+    // 按钮与 Ctrl+P 都走这里：打印时换成分页版式，印完换回来
+    window.addEventListener('beforeprint', () => this.view.beginPrint());
+    window.addEventListener('afterprint', () => this.view.endPrint());
 
     this.player.onNote = (note) => {
       this.view.setPlaying(note ? note.eventId : null);
@@ -156,6 +175,8 @@ class App {
       tie: note?.tie ?? false,
       slur: note?.slur ?? false,
       insertMode: this.store.insertMode,
+      barBreak: score.bars[this.store.cursor.barIndex]?.breakBefore ?? null,
+      canBreak: this.store.cursor.barIndex > 0,
       fontSize: snapFontSize(score.meta.fontSize),
       canUndo: this.store.canUndo,
       canRedo: this.store.canRedo,
@@ -166,6 +187,12 @@ class App {
     this.transport.setTempo(score.meta.tempo);
     this.transport.setInstrument(score.meta.instrument);
     this.updateStatus(score);
+    this.syncZoom();
+  }
+
+  private syncZoom(): void {
+    const { paged, factor, zoom } = this.view.viewState();
+    this.zoomControl.update({ visible: paged, factor, zoom });
   }
 
   private updateStatus(score: Score): void {
@@ -182,8 +209,10 @@ class App {
     this.statusHint.textContent = `光标：第 ${slot.barIndex + 1} 小节 · ${current} · 输入模式：${mode}`;
     const lineBreak =
       score.meta.barsPerLine > 0 ? `每行 ${score.meta.barsPerLine} 小节` : '自动行折';
+    const { paged, pageCount } = this.view.viewState();
+    const paper = paged ? ` · ${score.meta.page.size}${score.meta.page.landscape ? ' 横向' : ''} ${pageCount} 页` : '';
     this.statusInfo.textContent =
-      `${score.bars.length} 小节 · 1=${formatTonic(score.meta.tonic)} · ${score.meta.timeSig.num}/${score.meta.timeSig.den} · ♩=${score.meta.tempo} · 字号 ${snapFontSize(score.meta.fontSize)} · ${lineBreak}`;
+      `${score.bars.length} 小节 · 1=${formatTonic(score.meta.tonic)} · ${score.meta.timeSig.num}/${score.meta.timeSig.den} · ♩=${score.meta.tempo} · 字号 ${snapFontSize(score.meta.fontSize)} · ${lineBreak}${paper}`;
   }
 
   private queueSave(): void {
@@ -237,6 +266,16 @@ class App {
     this.store.setBarline(barIndex, 'right', kind);
     if (kind === 'repeat-start') this.store.setBarline(barIndex, 'left', 'repeat-start');
     if (kind === 'normal') this.store.setBarline(barIndex, 'left', 'normal');
+  }
+
+  private toggleBreak(kind: BarBreak): void {
+    if (!this.store.toggleBreak(this.store.cursor.barIndex, kind)) {
+      toast('第 1 小节本来就在行首，不用换行 / 换页', 'warn');
+      return;
+    }
+    // 换页会把光标所在小节推到下一页，视图要跟过去（先同步重绘，才是在新的 DOM 上找）
+    this.view.render();
+    this.view.revealCursor();
   }
 
   /**
@@ -339,7 +378,7 @@ class App {
   }
 
   private newScore(): void {
-    this.store.replaceScore(emptyScore(), 'load');
+    this.store.replaceScore(emptyScore(), 'import');
     toast('已新建空白乐谱');
   }
 
@@ -425,6 +464,8 @@ class App {
   private bindTopBar(): void {
     $('btn-import-midi').addEventListener('click', () => this.midiInput.click());
     $('btn-export-midi').addEventListener('click', () => this.exportMidi());
+    $('btn-import-musicxml').addEventListener('click', () => this.musicXmlInput.click());
+    $('btn-export-musicxml').addEventListener('click', () => this.exportMusicXml());
     $('btn-open-json').addEventListener('click', () => this.jsonInput.click());
     $('btn-save-json').addEventListener('click', () => this.exportJson());
     $('btn-export-svg').addEventListener('click', () => this.exportSvg());
@@ -442,6 +483,25 @@ class App {
         });
       });
       this.midiInput.value = '';
+    });
+
+    this.musicXmlInput.addEventListener('change', () => {
+      const file = this.musicXmlInput.files?.[0];
+      if (!file) return;
+      const title = file.name.replace(/\.[^.]+$/, '');
+      // .mxl 要先解压（异步），纯 .musicxml / .xml 直接按编码声明解码
+      file
+        .arrayBuffer()
+        .then((data) => readMusicXmlBytes(data))
+        .then((text) => {
+          openMusicXmlDialog(this.dialogLayer, text, title, (score) => {
+            this.store.replaceScore(score, 'import');
+          });
+        })
+        .catch((error: unknown) => {
+          toast(error instanceof Error ? error.message : 'MusicXML 读取失败', 'error', 6000);
+        });
+      this.musicXmlInput.value = '';
     });
 
     this.jsonInput.addEventListener('change', () => {
@@ -469,14 +529,25 @@ class App {
     }
   }
 
+  /** 导出 MusicXML（未压缩的 .musicxml），给 MuseScore 等打谱软件打开 */
+  private exportMusicXml(): void {
+    try {
+      const score = this.store.getScore();
+      const { xml, measureCount, noteCount } = exportScoreToMusicXml(score);
+      downloadText(xml, safeFilename(score.meta.title, 'musicxml'), 'application/vnd.recordare.musicxml+xml');
+      toast(`已导出 MusicXML（${measureCount} 小节、${noteCount} 个音符）`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '导出 MusicXML 失败', 'error', 6000);
+    }
+  }
+
   private exportJson(): void {
     downloadText(serializeScore(this.store.getScore()), safeFilename(this.store.getScore().meta.title, 'json'));
     toast('已保存 JSON');
   }
 
   private exportSvg(): void {
-    const layout = this.view.getLayout();
-    if (!layout) return;
+    const layout = this.view.exportLayout();
     downloadText(
       scoreToSvgString(this.store.getScore(), layout),
       safeFilename(this.store.getScore().meta.title, 'svg'),
@@ -486,8 +557,7 @@ class App {
   }
 
   private async exportPng(): Promise<void> {
-    const layout = this.view.getLayout();
-    if (!layout) return;
+    const layout = this.view.exportLayout();
     // PNG 按「谱面字号下的实际尺寸 × 2」光栅化，导出结果与屏幕上看到的字号一致
     const size = scaledSize(layout);
     try {
@@ -537,6 +607,7 @@ class App {
           eventIndex: 0,
         }),
       appendNote: () => this.insertAtCursor(),
+      toggleBreak: (kind) => this.toggleBreak(kind),
       remove: () => this.deleteCurrent(),
       toggleInsertMode: () => this.toggleInsertMode(),
       togglePlay: () => this.togglePlay(),

@@ -16,7 +16,7 @@
 测试环境是 `node`（见 `vitest.config.ts`），**没有 DOM**。依赖 `document` / `window` 的代码
 （`src/core/render.ts`、`src/io/export-image.ts`、`src/ui/*`、`src/main.ts`）无法在现有套件里直接测；
 `core/layout.ts`（`layoutScore(score, containerWidth)` 纯计算）、`src/core/jianpu-text.ts`、`midi/`、`io/json.ts`、
-`core/model.ts`、`core/spelling.ts`、`core/tie-compact.ts`、`core/rest-compact.ts` 是纯逻辑，可直接测。
+`core/model.ts`、`core/spelling.ts`、`core/tie-compact.ts`、`core/rest-compact.ts`、`musicxml/` 是纯逻辑，可直接测。
 
 ## 架构（数据流）
 
@@ -62,8 +62,45 @@
    （网格比音长更细就不算零时长音）。见 `tests/quantize.test.ts`、`tests/midi-lyric.test.ts`。
 
 
+4b. MusicXML 导入（`src/musicxml/`，顶栏「导入 MusicXML」→ `ui/musicxmlDialog.ts`）：`mxl.ts` 的
+   `readMusicXmlBytes` 认 zip 头走 `.mxl`（中央目录 → `META-INF/container.xml` → `DecompressionStream('deflate-raw')`），
+   否则按 BOM / XML 声明解码 → `xml.ts` 的 `parseXml`（自写，**不用 `DOMParser`**：测试跑在 node）→
+   `import.ts` 的 `analyzeMusicXml` / `buildScoreFromMusicXml(root, opts)` 返回 `{ score, warnings }`。
+   一个 `<measure>` = 一个 `Bar`，时间轴照 `<duration>` / `<backup>` / `<forward>` 走，换算成拍后按
+   `MUSICXML_GRID`（32 分）取整**绝对位置**而不是时值（相邻音取整后仍首尾相接，误差不累积）。
+   只取选中声部第 1 谱表上第一个出现的 voice；和弦取最高音；倚音 / cue / 无音高跳过；移调乐器按 `<transpose>`
+   换成实际音高，调号用 `concertFifths` 换算；1= 用 `fifthsToTonic`（小调同调号 = 关系大调）。
+   音级由 `pitch.ts` 的 `spellMidi` 按**写出的音名字母**相对调主字母数度数（升 6 / 降 7 照乐谱写），
+   差超过一个半音（重升降）才退回 `pitchToMapping`。八度基准同样是 `tonicMidiBase(tonic, 4)`。
+   丢掉 / 改动的内容（和弦、其它声部、倚音、弱起补休止、转调 / 变拍 / 变速、跳房子、D.C.、八度钳制……）
+   一律进 `warnings` 给对话框逐条列出，导入后同样跑 `compactTieChains` + `compactRestRuns`。
+   **坑**：① 三连音（3:2）按**记号时值** + `triplet` 写入——模型的三连音只是显示记号，所以含三连音的小节
+   `barBeatLength` 会大于拍号（与编辑器里手工标三连音一致，真三连音计时是计划里的第三阶段）；非 3:2 连音按实际时值近似。
+   ② 不要用 `tonicFromSharps` 换算 7 个升号：`SHARP_KEYS` 只有 0–6，7 会落空退回 C（MIDI 导入仍在用它）。
+   ③ `Math.round` 会给出 `-0`，`toEqual` 区分 `-0` 与 `0`，八度要 `+ 0`。
+   ④ `readDocument` 按 XML 根元素 `WeakMap` 缓存读出的声部（对话框每改一项就重建预览，大总谱全量重读要上百毫秒），
+   所以 `BarBuilder` **不能改写** `RawPart` / `RawNote`，要改先拷贝。
+   ⑤ 行中间的 `|:` 只能靠**前一小节**的 `right = 'repeat-start'` 画出来（`layout.ts` 只在行首画小节的左侧反复线），
+   所以导入时两边都写。⑥ `DecompressionStream` 写入不能先 `await` 再读，背压会死锁。
+   见 `tests/musicxml-import.test.ts`（XML 解析 / 17 个调音高往返 / 时值 / 连音线 / 圆滑线 / 歌词段 / 和弦与声部 /
+   弱起 / 移调乐器 / 三连音 / 反复 / 页眉速度 / timewise / 测试里现造的 `.mxl`）与 `tests/musicxml-dialog-dom.test.ts`。
+
+4c. MusicXML 导出（`src/musicxml/export.ts`，顶栏「导出 MusicXML」→ `main.ts` 的 `exportMusicXml`）：
+   `exportScoreToMusicXml(score)` 返回 `{ xml, measureCount, noteCount }`，字符串拼接 score-partwise 4.0，
+   `MUSICXML_DIVISIONS` = 48。先把每个小节摊平成「发声单位」（增时线并进前一个音，小节开头的增时线按
+   `barBeatLength` 记 1 拍、写成上一小节末音的连音续接），再按 `NOTE_VALUES` 贪心拆成可写的类型 + 附点。
+   **坑**：① 模型的 `tie` 是「与**前一个**音相连」，MusicXML 的 `<tie type="start">` 写在前一个音上，要往后看；
+   音高不同的 tie 不写（打谱软件会报错或画成圆滑线）。② 圆滑线必须走 `core/layout.ts` 导出的 `slurGroups`，
+   自己再实现一遍分组会和谱面画的弧线对不上。③ 三连音写**真** 3:2（时长 = 记号 × 2/3）——与导入对称，
+   但与本应用播放 / MIDI 导出不同（那边按记号时值）。④ `G#` `D#` `A#` 的五度数超出 ±7，`spellingTonic` 换异名调，
+   所以这三个调导出再导入会读回 `bA` `bE` `bB`（音高相同）。⑤ 演唱写成副标题 credit 第二行——单独一条
+   credit 在 MuseScore 里与副标题叠字；`readHeader` 拆回时要处理 MuseScore 重存后「一行一个 `<credit-words>`、
+   换行留在前一段末尾」的形状，不能先 trim 再用空格拼。⑥ 输出不带日期，同一谱面导出结果逐字节相同。
+   见 `tests/musicxml-export.test.ts`（结构 / 小节时值之和 / 增时线与拆分 / tie 与 slur 成对 / 三连音 /
+   反复 / 空小节 / 转义与页眉 / 17 个调拼写 / 简谱 → MusicXML → 简谱往返）。
+
 5. 导出：`io/json.ts`（工程文件 + 下载 + localStorage）、`midi/export.ts`、`core/jianpu-text.ts`（文本）、
-   `core/render.ts`（SVG 字符串）、`io/export-image.ts`（PNG）。打印走浏览器（`@media print` 在 `src/styles.css`）。
+   `core/render.ts`（SVG 字符串）、`io/export-image.ts`（PNG）、`musicxml/export.ts`（MusicXML，见 4c）。打印走浏览器（`@media print` 在 `src/styles.css`）。
 
 `src/main.ts` 的 `App` 是唯一把这些接线起来的地方（约 430 行，含工具栏 / 快捷键回调）。
 
@@ -143,24 +180,43 @@
   新增元信息字段要走三处：`core/model.ts` 的 `Meta` + `defaultMeta()`、`io/json.ts` 的 `deserializeScore`、
   `ui/metaPanel.ts` 的输入框（`sync` + `bind`）。
 
-- 列宽模型（`layout.ts` 的 `columnMins` / `centerGap` / `isStrictBox`）：全曲所有小节共用同一套列宽
-  （`tests/layout-grid.test.ts` 守着这个不变量），每列宽度由两类约束取 max。**严格盒**（必须撑满自己那格，
-  列宽按「自然宽度 / 它占的拍份数」摊算）：小节末记号（盒要铺到小节右内边距，跨小节的相邻记号才不撞）、
-  增时线记号与带增时线的长音（每根横线至少占一个拍份单位，`dashSplitSlots` 要把横线落在拍份网格上）、
-  拆成若干「0」的二分 / 全休止符（`restSplitSlots` 逐拍落位）。带歌词的记号**不算**严格盒：音节居中落在
-  数字中心下方，中心距由下面的墨迹约束给出（`blockNaturalWidth` 里的音节宽项只在严格盒场合生效）。
-  **墨迹相撞**（其余记号只要求相邻墨迹不撞）：中心距 ≥
-  左记号右半墨迹 + 右记号左半墨迹，除以时值占比 Δ 换成列宽下限，再加两侧升降号宽之差（升降号把数字中心
-  整体右移 `ACCIDENTAL_W`）。墨迹半宽见 `metrics.ts` 的 `inkHalfLeft` / `inkHalfRight`：左 = max(升降号 + 半个数字, 半个音节)
-  （`centerGap` 按右邻**有无**升降号取 `max(acc + 半个数字, 半个音节)`，`inkHalfLeft` 是带升降号的上界），
-  右 = max(半个数字, 半个音节) + 附点（只有 `dotted` 为真才画得出附点，
-  与渲染同判）。**坑**：旧模型「每个记号撑满自己那格」= 中心距 ≥ 自然宽 / Δ，32 分音符把列宽下限顶到
-  `DIGIT_W / 0.125 = 112`，整小节 32 分 → 每行只 2 小节；现在 8 个 32 分音符只占 8 个数字宽。
-  升降号墨迹在数字**左侧**，必须计入**右邻**的左半宽（旧模型只把它算进左邻的右半宽，
-  「带升号的十六分音符 + 十六分休止符」实测相撞约 6.5 用户单位）。列宽取全曲各列 max 后按容器宽度
-  **只放大不缩小**（`fitPerLine` 用自然宽度定每行小节数，缩放系数只作用于 `barWidth`，`slotPosition`
-  与 `restSlots` 一律用未缩放列宽）。回归见 `tests/layout-ink.test.ts`（32 分 / 带词 / 升降号 /
-  拉丁长音节 / 附点 / 稀疏小节 / 拆分休止符）。
+- 页面视图（`meta.page`：`size` = `none` / `A4` / `Letter`、`landscape`、`marginMm`，见 `core/page.ts`）：选了纸张后
+  `layoutScore` 用**纸宽**代替 `containerWidth`（换行与窗口无关），再由 `paginate` 把谱行码进 `LayoutResult.pages`；
+  连续视图就是高度不限的一页，两种视图走同一条代码路径，不要在渲染层另写一份 y 坐标累加。
+  `LayoutResult.width` / `height` 是**一页**的尺寸，谱面左边距取 `LayoutResult.marginLeft`（不再恒为 `LEFT_MARGIN`）。
+  `barsPerLine` 为 0 时纸上自动取 4 的倍数；一小节比纸还宽时缩小整谱的 `scale`（纸没有横向滚动条）。
+  `LayoutOptions.continuous` = 按纸宽换行但不分页，导出 PNG / SVG 长图用（`ScoreView.exportLayout()`）——
+  `scoreToSvgString` 只画第一页，**不能**拿分页的 layout 去导出。
+  **每页一个 SVG**（`ScoreView` 的 `svgs`），事件与查找挂在容器 `root` 上：浏览器不会在 SVG 内部分页，
+  CSS 的 `break-inside` 对 `<g>` 无效，旧版整谱一个 SVG，打印会把谱行拦腰切断、字号还随窗口宽度变。
+  打印永远分页：`beforeprint` → `ScoreView.beginPrint()` 换成 `printPage(meta.page)` 的版式（连续视图落到 A4），
+  去掉光标 / 播放高亮，并按纸张现写 `@page` 规则（尺寸不能用 CSS 变量；边距写 0，因为已排进 SVG）。
+  屏幕缩放（`ui/zoom.ts`，状态栏）只改 SVG 的 `width` / `height` 属性，**不参与排版**，存 localStorage 不进工程文件。
+  `ScoreStore.replaceScore` 的 reason 为 `load`（打开工程文件）时用文件里的页面设置，其余（导入 / 示例 / 新建）沿用当前的。
+  **手动换行 / 换页**（`Bar.breakBefore` = `line` / `page`，`ScoreStore.toggleBreak`，`Shift+Enter` / `Ctrl+Enter`）：
+  记在**另起一行的那个小节**上（与 MusicXML 的 `<print>` 同一约定），断点之后从头数每行小节数；第 1 小节的断点不起作用。
+  小节宽度按**最长一行**分（不是 `perLine`），否则每行都手动断短时整篇只占左半边。换页在连续视图 / 长图里只当换行
+  （`paginate` 的 `bottom` 为 Infinity）。删小节时断点留给顶上来的小节。行首标记由 `ScoreView.drawBreakMarks` 画，
+  **不要挪进 `render.ts`**——会跟着印到纸上、进导出的图。MusicXML 导入默认只认本应用导出的断点（`keepBreaks`）：
+  别的软件把五线谱的每一行都写成 `new-system`，照搬就是「4 小节、1 小节」交替的碎行。
+  见 `tests/breaks.test.ts`（排版 / 编辑 / 保存 / MusicXML）与 `tests/breaks-dom.test.ts`（标记 / 快捷键 / 导入对话框）。
+  见 `tests/page.test.ts`（换行 / 分页 / 边距 / 保存）与 `tests/page-dom.test.ts`（多页渲染 / 打印 / 缩放 / 侧栏，happy-dom）。
+- 列宽模型（`layout.ts` 的 `measureBar` / `centerGap` / `distribute`）：**密集小节只影响自己那一行**。
+  每个小节量出两个宽度：`min`（各拍各取所需，再窄就撞墨迹）与 `even`（每拍等宽 = 节拍网格不变形）。
+  相邻记号的中心距下限（`centerGap`：左记号右半墨迹 + 右记号左半墨迹 + 升降号宽之差 + 一条缝）与
+  必须撑住的记号盒（`isStrictBox`：小节末记号、增时线、拆成若干「0」的休止符）按时值摊到各拐点区间，
+  **一拍的需求 = 拍内各区间之和**。`distribute(mins, weights, total)`（按比例分、不低于下限）用在三层：
+  行 → 小节、小节 → 拍、拍 → 记号；宽裕时三层都是等比，于是行内小节等宽、每拍等宽，整页节拍网格对齐
+  （`tests/layout-grid.test.ts` 守着）。定位一律走 `slotPosition(slot, t)`（`BarSlot.grid` 是折线），
+  **不要**用列宽自己线性插值——拍内可以不等比。
+  **坑**：旧模型取「需求 / 时值占比」的最大值且全曲共用，一个带音节的十六分音符（28 / 0.25 = 112）就让
+  A4 最小字号每行也只有 2 小节。超拍的小节自己多开几列（`sharedBeatCount` 不算它），否则全曲每小节右侧空出那几拍。
+  **每行小节数**（`fitPerLine`）：按 `even` 取绝大多数行（四分之三）放得下的最大值，连续视图还要求小节处处等宽；
+  不足 4 小节（`PHRASE_BARS`）就改按 `min` 再试——网格略变形好过一行只剩一两小节。放不下的行由 `splitGroup`
+  **对半**拆开并铺满（4 → 2 + 2，后面的行仍从乐句开头起）。用户固定了 `barsPerLine` 时按 `min` 挤得下就照办。
+  **墨迹**半宽见 `metrics.ts` 的 `inkHalfLeft` / `inkHalfRight`（附点只有真画出来才算）；升降号在数字**左侧**，
+  计入**右邻**的左半宽；小节首的长音节会越过小节线，由前一小节的末记号让位。
+  回归见 `tests/layout-ink.test.ts`（墨迹）与 `tests/layout-density.test.ts`（密集 / 超拍小节、拆行、`distribute`）。
 
 
 - 歌词字号与落位集中在 `core/metrics.ts`：`LYRIC_FONT_SIZE` = 18（数字 `FONT_SIZE` = 30 的 0.6 倍，
@@ -271,13 +327,14 @@
 
 ## 目录结构
 
-- `src/core/` 模型（`model.ts`）、历史（`history.ts`）、文档存储与光标（`document.ts`，`CursorState` 在 `score` 上）、时值拼写（`spelling.ts`）、连音线合并（`tie-compact.ts`）、休止符合并（`rest-compact.ts`）、简谱文本（`jianpu-text.ts`）、排版（`layout.ts`）、渲染（`render.ts`）、度量（`metrics.ts`）、常量（`constants.ts`）
+- `src/core/` 模型（`model.ts`）、历史（`history.ts`）、文档存储与光标（`document.ts`，`CursorState` 在 `score` 上）、时值拼写（`spelling.ts`）、连音线合并（`tie-compact.ts`）、休止符合并（`rest-compact.ts`）、简谱文本（`jianpu-text.ts`）、排版（`layout.ts`）、渲染（`render.ts`）、度量（`metrics.ts`）、页面设置（`page.ts`）、常量（`constants.ts`）
 - `src/midi/` `smf.ts` 解析 Standard MIDI File、`import.ts` 转谱、`quantize.ts` 量化、`export.ts` 写 MIDI
+- `src/musicxml/` `xml.ts` XML 解析与字节解码、`mxl.ts` 读 `.mxl`、`pitch.ts` 音名 ↔ 简谱音级、`import.ts` 转谱、`export.ts` 写 MusicXML
 - `src/io/` `json.ts` 工程文件 + 下载 + localStorage、`export-image.ts` PNG
 - `src/audio/` `player.ts` Web Audio 播放与逐音高亮
-- `src/ui/` `toolbar` `transport` `metaPanel` `scoreView` `editor` `importDialog` `transposeDialog` `helpDialog` `dialog` `toast` `shortcuts`
+- `src/ui/` `toolbar` `transport` `metaPanel` `scoreView` `editor` `importDialog` `musicxmlDialog` `transposeDialog` `helpDialog` `dialog` `toast` `shortcuts` `zoom`
 - `src/samples.ts` 内置示例谱；`src/main.ts` 应用装配
-- `tests/` Vitest 用例（440 个，全部本地可跑，不依赖任何外部样本文件）；字号缩放见 `tests/font-size.test.ts`（档位表 / 排版 / JSON）与 `tests/font-size-dom.test.ts`（渲染尺寸 / 面板 / 工具栏 / 快捷键，happy-dom）；页眉（歌曲信息）排版见 `tests/header.test.ts`（纯计算：居中 / 左右栏 / 侧栏下移 / 页眉带高度）；MIDI 歌词见 `tests/midi-lyric.test.ts`（UTF-8 / GBK 解码、tick 落位、round-trip、导入带歌词与导出写回）；导入的八度基准见 `tests/midi-octave.test.ts`（导入基准 == 播放 / 导出 / 移调的 C4–B4 窗口基准）；连音线 / 休止符合并见 `tests/tie-compact.test.ts`、`tests/rest-compact.test.ts`（合成谱面 + 小节拍数守恒）；全曲移调见 `tests/transpose.test.ts`（调号平移 / 两种模式等价 / 八度点钳制 / 预览 / 音程名）与 `tests/transpose-dom.test.ts`（移调对话框、工具栏按钮、快捷键，happy-dom）；歌词与记号的几何见
+- `tests/` Vitest 用例（563 个，全部本地可跑，不依赖任何外部样本文件）；字号缩放见 `tests/font-size.test.ts`（档位表 / 排版 / JSON）与 `tests/font-size-dom.test.ts`（渲染尺寸 / 面板 / 工具栏 / 快捷键，happy-dom）；页眉（歌曲信息）排版见 `tests/header.test.ts`（纯计算：居中 / 左右栏 / 侧栏下移 / 页眉带高度）；MIDI 歌词见 `tests/midi-lyric.test.ts`（UTF-8 / GBK 解码、tick 落位、round-trip、导入带歌词与导出写回）；导入的八度基准见 `tests/midi-octave.test.ts`（导入基准 == 播放 / 导出 / 移调的 C4–B4 窗口基准）；连音线 / 休止符合并见 `tests/tie-compact.test.ts`、`tests/rest-compact.test.ts`（合成谱面 + 小节拍数守恒）；全曲移调见 `tests/transpose.test.ts`（调号平移 / 两种模式等价 / 八度点钳制 / 预览 / 音程名）与 `tests/transpose-dom.test.ts`（移调对话框、工具栏按钮、快捷键，happy-dom）；歌词与记号的几何见
   `tests/lyric-layout.test.ts`（字号比例 / CSS 不写 px 字号 / 基线让开下划线与低音点 / 行高与列宽）；
   小节线长度见 `tests/lyric-layout.test.ts`（不穿歌词 / 覆盖下划线与低音点 / 同行等长 / 无歌词行）
   与 `tests/render.test.ts`（渲染出的 `y1`/`y2` 取排版坐标）；

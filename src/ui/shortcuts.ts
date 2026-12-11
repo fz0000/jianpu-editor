@@ -3,7 +3,7 @@
  * main.ts 只负责提供具体动作，键位表集中在这里，helpDialog 也复用同一份表。
  */
 
-import type { Accidental, Degree, Duration } from '../core/model';
+import type { Accidental, BarBreak, Degree, Duration } from '../core/model';
 
 export interface EditKeyHandlers {
   note(degree: Degree): void;
@@ -30,6 +30,8 @@ export interface EditKeyHandlers {
   cursorMove(delta: number): void;
   barMove(delta: number): void;
   appendNote(): void;
+  /** 当前小节另起一行 / 另起一页，再按一次取消（可选实现） */
+  toggleBreak?(kind: BarBreak): void;
   remove(): void;
   toggleInsertMode(): void;
   togglePlay(): void;
@@ -124,7 +126,9 @@ function handlePlain(event: KeyboardEvent, h: EditKeyHandlers): boolean {
       h.barMove(1);
       return true;
     case 'Enter':
-      h.appendNote();
+      // 与 Word 一致：Shift+Enter 换行、Ctrl+Enter 换页
+      if (event.shiftKey) h.toggleBreak?.('line');
+      else h.appendNote();
       return true;
     case 'Delete':
     case 'Backspace':
@@ -199,6 +203,8 @@ export function dispatchEditKey(event: KeyboardEvent, h: EditKeyHandlers): boole
       h.importMidi();
     } else if (key === 's') {
       h.saveJson();
+    } else if (key === 'enter') {
+      h.toggleBreak?.('page');
     } else {
       return false;
     }
@@ -242,6 +248,8 @@ export const SHORTCUTS: ShortcutDoc[] = [
   { keys: '← →', desc: '移动光标' },
   { keys: '↑ ↓', desc: '在小节之间上下移动光标' },
   { keys: 'Enter', desc: '在当前小节末尾追加一个四分音符' },
+  { keys: 'Shift + Enter', desc: '换行：当前小节另起一行，再按一次取消' },
+  { keys: 'Ctrl + Enter', desc: '换页：当前小节另起一页，再按一次取消（没选纸张时只换行，打印时换页）' },
   { keys: 'Delete / Backspace', desc: '删除当前记号' },
   { keys: 'Insert', desc: '切换「插入 / 覆盖」输入模式' },
   { keys: 'Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y', desc: '撤销 / 重做' },
