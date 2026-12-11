@@ -200,7 +200,7 @@ MusicXML 已经分好小节、写明了时值与音名，所以不需要量化�
 - `src/styles.css` 界面与打印样式（`@media print`）
 - `scripts/` 辅助脚本（`clean.mjs` 清理生成物、`make-sample-midi.mjs` 生成测试用的 `samples/twinkle.mid`）
 - `docs/DESIGN.md` 设计文档
-- `tests/` Vitest 单元测试：553 个用例，纯逻辑 + happy-dom 两套环境；只读仓库内的
+- `tests/` Vitest 单元测试：563 个用例，纯逻辑 + happy-dom 两套环境；只读仓库内的
   `samples/twinkle.mid`，不依赖仓库外的任何文件（克隆下来 `npm ci && npm test` 就是绿的）
 - `.github/workflows/` CI 与 GitHub Pages 部署
 
@@ -211,7 +211,7 @@ MusicXML 已经分好小节、写明了时值与音名，所以不需要量化�
 - 三连音以外的混合复杂节奏（如五连音）不参与量化；
 - 长音最长到全音符 + 三条增时线，更长的音仍需连音线；
 - 打印走浏览器打印：分页由排版层完成（没选纸张时按 A4），样式由 `src/styles.css` 里的 `@media print` 控制；
-- 手动换行只能把一行断短，不能让一行多排几个小节；全曲共用一套列宽，有一小节特别密时整谱每行小节数都会变少。
+- 手动换行只能把一行断短，不能让一行多排几个小节。
 
 ## 许可
 

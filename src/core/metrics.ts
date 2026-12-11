@@ -13,7 +13,8 @@ export const ACCIDENTAL_W = 8;
 export const ACCIDENTAL_UP = 11;
 export const DOTTED_DOT_W = 7;
 export const DOTTED_DOT_DX = 5;
-export const BAR_PADDING = 4;
+/** 小节线到首尾记号的距离：要放得下反复线的小圆点（render.ts 画到小节线外 6.2） */
+export const BAR_PADDING = 8;
 export const BEAT_SLOT_W = DIGIT_W;
 /**
  * 长时值音符（二分 / 全音符）每根延长线（横线）至少占的拍份宽度。
@@ -46,6 +47,10 @@ export const LYRIC_CLEARANCE = 8;
  */
 export const LYRIC_CJK_W = LYRIC_FONT_SIZE;
 export const LYRIC_LATIN_W = LYRIC_FONT_SIZE * 0.55;
+/** 拍内短音符之间至少留的缝：十六分、三十二分没有歌词撑开时，数字会一个贴一个 */
+export const NOTE_GAP = 2;
+/** 相邻两个音符的音节之间至少留的缝 */
+export const LYRIC_GAP = 4;
 const CJK_RANGE =
   /[\u2E80-\u303F\u3040-\u30FF\u3130-\u318F\u31C0-\u31EF\u31F0-\u31FF\u3200-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFF60\uFFE0-\uFFEF]/;
 
@@ -53,7 +58,7 @@ const CJK_RANGE =
 const LATIN_RATIO = 0.55;
 
 /**
- * 记号墨迹相对「数字中心」的左半宽（排版层算相邻记号的最小中心距，见 layout.ts columnMins）。
+ * 记号墨迹相对「数字中心」的左半宽（排版层算相邻记号的最小中心距，见 layout.ts centerGap）。
  * 数字宽 DIGIT_W；歌词音节居中落在数字下方，音节比数字宽时向两侧长出，故取半个音节宽。
  */
 export function inkHalfLeft(lyricW: number): number {
@@ -148,6 +153,8 @@ export const BARLINE_LYRIC_GAP = 4;
 export const TRIPLET_UP = 19;
 export const ARC_LIFT = 12;
 export const BAR_NUMBER_FONT = 12;
+/** 谱行顶边到小节首记号墨迹顶端的最小距离：小节号占着上面这一条 */
+export const BAR_NUMBER_CLEARANCE = 20;
 
 /**
  * 页眉（歌曲信息）度量：自上而下三行 —— 标题独占一行（居中 + 字距），

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { layoutScore, slotPosition } from '../src/core/layout';
-import { ACCIDENTAL_W, BAR_PADDING, BEAT_SLOT_W, DASH_W, DIGIT_W, LEFT_MARGIN, RIGHT_MARGIN } from '../src/core/metrics';
+import { ACCIDENTAL_W, BAR_PADDING, BEAT_SLOT_W, DASH_W, DIGIT_W, LEFT_MARGIN, NOTE_GAP, RIGHT_MARGIN } from '../src/core/metrics';
 import { makeBar, makeDash, makeNote, makeRest, makeScore, type Bar, type Degree } from '../src/core/model';
 import { odeToJoyScore, twinkleScore } from '../src/samples';
 
@@ -560,7 +560,7 @@ describe('layoutScore', () => {
     ];
     const layout = layoutScore(makeScore(meta, bars), 200);
     // 可用宽度内小于小节内自然宽度 → 每行内 1 小节，小节内自然宽度（记号内不压缩）
-    const slotNatural = DIGIT_W / 0.125;
+    const slotNatural = (32 * DIGIT_W + 31 * NOTE_GAP) / 4;
     const natural = BAR_PADDING * 2 + 4 * slotNatural;
     expect(layout.systems.map((s) => s.barSlots.length)).toEqual([1, 1]);
     for (const system of layout.systems) {
