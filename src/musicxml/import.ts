@@ -14,6 +14,8 @@
  *   `noteBeats` 不按 2/3 计，所以含三连音的小节拍数会比拍号多，与编辑器里手工标三连音一致）；
  *   其它连音（五连音等）按实际时值就近取整，不加标记。
  * - 弱起小节在前面补休止符补满；其它不满的小节在后面补休止符。
+ * - 乐谱里的换行 / 换页（`<print new-system / new-page>`）默认只认本应用导出的文件：别的打谱软件会把
+ *   **每一行**都写进去（五线谱一行 5 小节），照搬到简谱上就是「4 小节、1 小节、4 小节、1 小节」的碎行。
  * - 反复记号（`|:` `:|`）保留；跳房子（volta）、D.C. / D.S. / Coda 等跳转不保留。
  *
  * 时间统一换算成「拍」（四分音符 = 1 拍），再按 32 分音符网格（`MUSICXML_GRID`）取整**绝对位置**
@@ -34,6 +36,7 @@ import {
   makeScore,
   measureBeats,
   type Bar,
+  type BarBreak,
   type Duration,
   type NoteEvent,
   type Score,
@@ -112,6 +115,7 @@ interface RawMeasure {
   repeatForward: boolean;
   repeatBackward: boolean;
   ending: boolean;
+  breakBefore: BarBreak | null;
 }
 
 interface RawPart {
@@ -162,6 +166,10 @@ export interface MusicXmlAnalysis {
   suggestedPart: string;
   /** 调号是小调时为 true（谱面按关系大调写 1=） */
   minor: boolean;
+  /** 乐谱里写明的换行 / 换页数 */
+  breakCount: number;
+  /** 换行 / 换页默认是否保留：本应用导出的文件里只有手动加的，其它软件的多半是自动排版的结果 */
+  keepBreaks: boolean;
 }
 
 export interface MusicXmlImportOptions {
@@ -173,6 +181,8 @@ export interface MusicXmlImportOptions {
   verse?: string | null;
   title?: string;
   tempo?: number;
+  /** 保留乐谱里的换行 / 换页；不给就用 `keepBreaks` */
+  breaks?: boolean;
 }
 
 export interface MusicXmlImportResult {
@@ -197,6 +207,10 @@ function toRoot(src: string | XmlElement): XmlElement {
 interface RawDocument {
   header: Pick<MusicXmlAnalysis, 'title' | 'subtitle' | 'singer' | 'composer' | 'lyricist'>;
   parts: RawPart[];
+  /** 换行 / 换页：小节下标 → 断点。是整个总谱的属性，有的软件只写在第一个声部里，所以各声部取并集 */
+  breaks: Map<number, BarBreak>;
+  /** 本应用导出的文件 */
+  own: boolean;
 }
 
 /**
@@ -210,7 +224,14 @@ function readDocument(root: XmlElement): RawDocument {
   if (cached) return cached;
   const parts = readPartList(root).map(({ id, name }) => readPart(root, id, name));
   if (parts.length === 0) throw new Error('MusicXML 里没有任何声部');
-  const doc = { header: readHeader(root), parts };
+  const breaks = new Map<number, BarBreak>();
+  for (const part of parts) {
+    part.measures.forEach((m, i) => {
+      if (i > 0 && m.breakBefore && breaks.get(i) !== 'page') breaks.set(i, m.breakBefore);
+    });
+  }
+  const software = childText(child(child(root, 'identification'), 'encoding'), 'software');
+  const doc = { header: readHeader(root), parts, breaks, own: software.includes('jianpu-editor') };
   documentCache.set(root, doc);
   return doc;
 }
@@ -219,7 +240,7 @@ export function analyzeMusicXml(src: string | XmlElement): MusicXmlAnalysis {
   return analyzeDocument(readDocument(toRoot(src)));
 }
 
-function analyzeDocument({ header, parts }: RawDocument): MusicXmlAnalysis {
+function analyzeDocument({ header, parts, breaks, own }: RawDocument): MusicXmlAnalysis {
   const infos = parts.map(partInfo);
   const withNotes = infos.filter((p) => p.hasNotes);
   // 主旋律启发式：有歌词的声部优先（人声），否则第一个有音符的声部（总谱习惯把旋律放最上面）
@@ -234,6 +255,8 @@ function analyzeDocument({ header, parts }: RawDocument): MusicXmlAnalysis {
     parts: infos,
     suggestedPart: suggested.id,
     minor: suggestedRaw.mode === 'minor',
+    breakCount: breaks.size,
+    keepBreaks: own,
   };
 }
 
@@ -255,6 +278,10 @@ export function buildScoreFromMusicXml(
 
   const builder = new BarBuilder(tonic, verse);
   const bars = builder.build(part);
+  const keepBreaks = opts.breaks ?? analysis.keepBreaks;
+  if (keepBreaks) {
+    for (const [i, kind] of doc.breaks) if (bars[i]) bars[i].breakBefore = kind;
+  }
 
   const tied = compactTieChains(bars, { grid: MUSICXML_GRID });
   const rested = compactRestRuns(tied.bars, { grid: MUSICXML_GRID });
@@ -275,6 +302,9 @@ export function buildScoreFromMusicXml(
   );
 
   const warnings = builder.warnings(part, opts.tonic ? null : part.mode);
+  if (!keepBreaks && doc.breaks.size > 0) {
+    warnings.push(`乐谱里的 ${doc.breaks.size} 处换行 / 换页未保留（简谱自动换行）`);
+  }
   return { score, warnings };
 }
 
@@ -408,6 +438,7 @@ function readPart(root: XmlElement, id: string, name: string): RawPart {
       repeatForward: false,
       repeatBackward: false,
       ending: false,
+      breakBefore: null,
     };
     let pos = 0;
     let lastStart = 0;
@@ -484,6 +515,10 @@ function readPart(root: XmlElement, id: string, name: string): RawPart {
         }
         case 'sound':
           noteSound(el);
+          break;
+        case 'print':
+          if (el.attrs['new-page'] === 'yes') measure.breakBefore = 'page';
+          else if (el.attrs['new-system'] === 'yes') measure.breakBefore ??= 'line';
           break;
         case 'barline': {
           const repeat = child(el, 'repeat');

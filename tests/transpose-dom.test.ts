@@ -178,6 +178,7 @@ describe('工具栏移调按钮', () => {
     onInsertBar: noop,
     onRemoveBar: noop,
     onBarline: noop,
+    onBreak: noop,
     onCompactNotation: noop,
     onFontSize: noop,
     onUndo: noop,

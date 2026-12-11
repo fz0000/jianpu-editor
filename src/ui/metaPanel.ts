@@ -2,6 +2,7 @@ import { ALL_TONICS, formatTonic, parseTonic } from '../core/constants';
 import type { ScoreStore } from '../core/document';
 import { scoreToJianpuText } from '../core/jianpu-text';
 import { FONT_SIZE_STEPS, fontSizeLabel, snapFontSize } from '../core/metrics';
+import { clampMargin, isPaged, MAX_MARGIN_MM, MIN_MARGIN_MM, PAPER_OPTIONS, type PageSetup, type PaperSize } from '../core/page';
 import type { Score, Tonic } from '../core/model';
 import { SAMPLES } from '../samples';
 import { toast } from './toast';
@@ -128,6 +129,12 @@ export class MetaPanel {
     '谱面字号',
     FONT_SIZE_STEPS.map((v) => ({ value: String(v), label: `${v} · ${fontSizeLabel(v)}` })),
   );
+  private readonly paperSelect = selectLabeled('纸张', PAPER_OPTIONS);
+  private readonly orientationSelect = selectLabeled('方向', [
+    { value: 'portrait', label: '纵向' },
+    { value: 'landscape', label: '横向' },
+  ]);
+  private readonly marginInput = numberInput('页边距（毫米）', MIN_MARGIN_MM, MAX_MARGIN_MM);
   private readonly textarea = document.createElement('textarea');
 
   constructor(
@@ -162,6 +169,16 @@ export class MetaPanel {
       row([this.fontSizeSelect.wrap]),
     );
 
+    const page = this.section('页面');
+    page.append(
+      this.paperSelect.wrap,
+      row([this.orientationSelect.wrap, this.marginInput.wrap]),
+    );
+    const pageHint = document.createElement('p');
+    pageHint.className = 'panel-hint';
+    pageHint.textContent = '选了纸张后按纸宽换行、按页显示，与打印结果一致；连续视图打印时用 A4。';
+    page.appendChild(pageHint);
+
     const tools = this.section('乐谱');
     const sampleRow = document.createElement('div');
     sampleRow.className = 'btn-row';
@@ -171,7 +188,7 @@ export class MetaPanel {
       b.className = 'btn btn-sm';
       b.textContent = sample.label;
       b.addEventListener('click', () => {
-        this.store.replaceScore(sample.build(), 'load');
+        this.store.replaceScore(sample.build(), 'import');
         toast(`已载入示例：${sample.label}`);
       });
       sampleRow.appendChild(b);
@@ -229,6 +246,14 @@ export class MetaPanel {
     this.barNumberCheck.input.checked = meta.showBarNumbers;
     focusGuard(this.barsPerLineInput.input, () => (this.barsPerLineInput.input.value = String(meta.barsPerLine ?? 0)));
     focusGuard(this.fontSizeSelect.select, () => (this.fontSizeSelect.select.value = String(snapFontSize(meta.fontSize))));
+    focusGuard(this.paperSelect.select, () => (this.paperSelect.select.value = meta.page.size));
+    focusGuard(
+      this.orientationSelect.select,
+      () => (this.orientationSelect.select.value = meta.page.landscape ? 'landscape' : 'portrait'),
+    );
+    focusGuard(this.marginInput.input, () => (this.marginInput.input.value = String(meta.page.marginMm)));
+    this.orientationSelect.select.disabled = !isPaged(meta.page);
+    this.marginInput.input.disabled = !isPaged(meta.page);
     focusGuard(this.textarea, () => (this.textarea.value = textOf(score)));
   }
 
@@ -261,6 +286,20 @@ export class MetaPanel {
     this.fontSizeSelect.select.addEventListener('change', () =>
       meta({ fontSize: snapFontSize(Number(this.fontSizeSelect.select.value)) }),
     );
+    const page = (patch: Partial<PageSetup>) => meta({ page: { ...store.getScore().meta.page, ...patch } });
+    this.paperSelect.select.addEventListener('change', () =>
+      page({ size: this.paperSelect.select.value as PaperSize }),
+    );
+    this.orientationSelect.select.addEventListener('change', () =>
+      page({ landscape: this.orientationSelect.select.value === 'landscape' }),
+    );
+    this.marginInput.input.addEventListener('change', () => {
+      const value = this.marginInput.input.valueAsNumber;
+      const marginMm = Number.isFinite(value) ? clampMargin(value) : store.getScore().meta.page.marginMm;
+      // 输入框还握着焦点，sync() 不会回写，钳制后的值要自己显示出来
+      this.marginInput.input.value = String(marginMm);
+      page({ marginMm });
+    });
   }
 }
 

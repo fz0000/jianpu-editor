@@ -24,10 +24,10 @@ function mount() {
   document.body.appendChild(container);
   const view = new ScoreView(container, store);
   view.render();
-  return { score, store, view, svg: view.getSvg() };
+  return { score, store, view, svg: view.getRoot() };
 }
 
-function cursorIds(svg: SVGSVGElement): string[] {
+function cursorIds(svg: HTMLElement): string[] {
   return Array.from(svg.querySelectorAll('.is-cursor')).map((el) => el.getAttribute('data-event-id') ?? '');
 }
 
@@ -36,7 +36,7 @@ describe('ScoreView 的光标高亮随「停止」回到开头', () => {
     const { score, store, view } = mount();
     store.setCursor({ barIndex: 1, eventIndex: 1 });
     view.render();
-    expect(cursorIds(view.getSvg())).toEqual([score.bars[1].events[1].id]);
+    expect(cursorIds(view.getRoot())).toEqual([score.bars[1].events[1].id]);
   });
 
   it('goToStart() 后重绘，高亮只剩全曲第一个记号', () => {
@@ -47,7 +47,7 @@ describe('ScoreView 的光标高亮随「停止」回到开头', () => {
     store.goToStart();
     view.render();
 
-    const svg = view.getSvg();
+    const svg = view.getRoot();
     expect(cursorIds(svg)).toEqual([score.bars[0].events[0].id]);
     expect(svg.querySelectorAll('.jp-caret')).toHaveLength(0);
   });
@@ -63,8 +63,8 @@ describe('ScoreView 的光标高亮随「停止」回到开头', () => {
     const { store, view } = mount();
     store.setCursor({ barIndex: 1, eventIndex: 2 });
     view.render();
-    expect(view.getSvg().querySelectorAll('.jp-caret').length).toBeGreaterThan(0);
+    expect(view.getRoot().querySelectorAll('.jp-caret').length).toBeGreaterThan(0);
     expect(() => view.revealCursor()).not.toThrow();
-    expect(cursorIds(view.getSvg())).toEqual([]);
+    expect(cursorIds(view.getRoot())).toEqual([]);
   });
 });

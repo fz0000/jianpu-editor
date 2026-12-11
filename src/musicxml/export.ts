@@ -12,6 +12,8 @@
  *   所以本应用自己的播放 / MIDI 导出与这里的时值不同，这是已知差异（真三连音计时是第三阶段）。
  * - 音名从调主字母数起（1=bE 时升 4 写 A 还原），见 `pitch.ts` 的 `mappingToXmlPitch`。调号的五度数
  *   超出 ±7 的调（`G#` `D#` `A#`，移调能走到）换成异名同音调来拼写，音高不变。
+ * - 手动换行 / 换页（`Bar.breakBefore`）写成该小节开头的 `<print new-system / new-page>`；自动换行不写，
+ *   打谱软件按自己的五线谱宽度排。
  * - 页眉：标题 `<work-title>` + 作曲 / 作词 `<creator>`，另写一组带位置的 `<credit>`
  *   （标题、副标题、作曲、作词），MuseScore 按 credit 排页眉；演唱没有标准字段，写成副标题 credit 的第二行「演唱 ×××」。
  */
@@ -393,6 +395,7 @@ export function exportScoreToMusicXml(score: Score): MusicXmlExportResult {
   measures.forEach((items, index) => {
     const bar = score.bars[index];
     const parts: string[] = [`<measure number="${index + 1}">`];
+    if (index > 0 && bar.breakBefore) parts.push(`<print new-${bar.breakBefore === 'page' ? 'page' : 'system'}="yes"/>`);
     if (index === 0) {
       parts.push(
         `<attributes><divisions>${MUSICXML_DIVISIONS}</divisions>` +

@@ -8,6 +8,7 @@ import {
   restBeats,
   type Accidental,
   type Bar,
+  type BarBreak,
   type BarlineKind,
   type Degree,
   type Duration,
@@ -17,6 +18,7 @@ import {
   type TimeSignature,
 } from './model';
 import { formatTonic } from './constants';
+import { MM_TO_PX, paperMm, type PageSetup } from './page';
 import {
   ACCIDENTAL_UP,
   ACCIDENTAL_W,
@@ -47,7 +49,9 @@ import {
   LYRIC_FONT_SIZE,
   lyricBaseline,
   lyricWidth,
+  PAGE_NUMBER_FONT_SIZE,
   RIGHT_MARGIN,
+  SCORE_BOTTOM_PAD,
   SUBTITLE_FONT_SIZE,
   SYSTEM_GAP,
   SYSTEM_TOP_PAD,
@@ -174,6 +178,8 @@ export interface BarNumberLabel {
 export interface SystemLayout {
   index: number;
   startBarIndex: number;
+  /** 本行由手动换行 / 换页起头（第一行恒为 undefined） */
+  breakBefore?: BarBreak;
   barSlots: BarSlot[];
   blocks: NoteBlock[];
   barlines: Barline[];
@@ -208,19 +214,42 @@ export interface HeaderLayout {
   height: number;
 }
 
+/** 一页：渲染层每页画一个 SVG。连续视图也是「一页」，只是高度不限 */
+export interface PageLayout {
+  index: number;
+  /** 本页的谱行，y 为谱行顶边的页面坐标 */
+  systems: { system: SystemLayout; y: number }[];
+  /** 页眉带顶边的页面坐标；null = 本页没有页眉（只有第一页有） */
+  headerY: number | null;
+  /** 页码；连续视图与单页谱面不画 */
+  pageNumber: { text: string; x: number; y: number; fontSize: number } | null;
+}
+
 export interface LayoutResult {
   systems: SystemLayout[];
-  /** 页眉（标题 / 演唱 / 词曲作者 / 调号拍号速度）：第一行谱表从 header.height 开始 */
+  /** 页眉（标题 / 演唱 / 词曲作者 / 调号拍号速度）：画在第一页，第一行谱表排在它下方 */
   header: HeaderLayout;
-  /** 谱面宽 / 高：标准字号下的 SVG 用户单位（屏幕像素 = 本值 × scale，见 scaledSize） */
+  pages: PageLayout[];
+  /** 谱行左边缘（谱面左边距）的页面坐标 */
+  marginLeft: number;
+  /** **一页**的宽 / 高：标准字号下的 SVG 用户单位（屏幕像素 = 本值 × scale，见 scaledSize） */
   width: number;
   height: number;
-  /** 字号缩放系数（meta.fontSize / FONT_SIZE）：渲染层按它整体放大谱面 */
+  /** 是否按纸张排版（true 时 width / height 就是纸张尺寸，或长图的纸宽） */
+  paged: boolean;
+  /** 缩放系数（meta.fontSize / FONT_SIZE，纸上排不下一小节时再缩）：渲染层按它整体放大谱面 */
   scale: number;
 }
 
+export interface LayoutOptions {
+  /** 页面设置，默认取 meta.page；打印时传 printPage(meta.page)（连续视图也要落到纸上） */
+  page?: PageSetup;
+  /** 按纸宽换行但不分页：导出 PNG / SVG 长图用 */
+  continuous?: boolean;
+}
+
 /**
- * 谱面在屏幕上的实际尺寸（CSS 像素）：排版尺寸（标准字号单位）× 字号系数。
+ * 一页谱面在屏幕上的实际尺寸（CSS 像素）：排版尺寸（标准字号单位）× 字号系数。
  * SVG 的 viewBox 用 width/height（标准单位），width/height 属性用本结果，
  * 浏览器便整体缩放矢量内容——数字、线宽、八度点、歌词等比放大。
  */
@@ -291,7 +320,11 @@ function pushColumn(items: HeaderText[], col: HeaderColumn): void {
  * 窄页下左右两栏彼此相撞时把右栏整栏下移到左栏之下，页眉带随之变高，
  * 谱表整体下移 —— 不裁剪、不重叠。
  */
-export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
+export function layoutHeader(
+  score: Score,
+  pageWidth: number,
+  margins: { left: number; right: number } = { left: LEFT_MARGIN, right: RIGHT_MARGIN },
+): HeaderLayout {
   const meta = score.meta;
   const items: HeaderText[] = [];
   const cx = pageWidth / 2;
@@ -355,7 +388,7 @@ export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
       { role: 'tempo', text: `♩=${meta.tempo}` },
     ],
     top: bandTop,
-    x: LEFT_MARGIN,
+    x: margins.left,
     anchor: 'start',
     width: 0,
   };
@@ -368,7 +401,7 @@ export function layoutHeader(score: Score, pageWidth: number): HeaderLayout {
   const right: HeaderColumn = {
     lines: credits,
     top: bandTop,
-    x: pageWidth - RIGHT_MARGIN,
+    x: pageWidth - margins.right,
     anchor: 'end',
     width: credits.reduce((acc, l) => Math.max(acc, textWidth(l.text, HEADER_META_FONT_SIZE)), 0),
   };
@@ -708,16 +741,18 @@ function computeExtents(
  * 排版引擎：把 bar 序列按可用宽度切成若干视觉行（system）。
  * 全曲共用一套拍份列宽 → 节拍网格在整页处处对齐；
  * 小节宽度 = 行宽度 / 每行小节数（每行内小节宽度相同）；
- * 每行小节数 = 可用宽度 / 小节自然宽度，即每行尽可能多的小节。
+ * 每行小节数 = 可用宽度 / 小节自然宽度，即每行尽可能多的小节；
+ * 手动换行 / 换页（Bar.breakBefore）处提前断行，之后从头数起。
  */
-export function layoutScore(score: Score, containerWidth: number): LayoutResult {
+export function layoutScore(score: Score, containerWidth: number, options: LayoutOptions = {}): LayoutResult {
+  const page = options.page ?? score.meta.page;
+  const paper = paperMm(page);
   const bars = score.bars.length > 0 ? score.bars : [makeBar([])];
   const ts = score.meta.timeSig;
   // 谱面字号：排版在「容器宽度 / 字号系数」内进行，单位仍是标准字号下的用户单位，
   // 于是字号越大每行装得下的小节越少（谱面自动重排）；渲染层再把整张谱面按系数整体
   // 放大（见 render.ts 的 scaledSize），排版与渲染的几何逻辑不必随字号改动。
   const fontScale = fontScaleFor(score.meta.fontSize);
-  const available = Math.max(240, containerWidth / fontScale - LEFT_MARGIN - RIGHT_MARGIN);
 
   // 0) 拍份网格：所有小节共用同一拍份数与同一套列宽（每小节内节拍宽度相同）
   const beatSize = 4 / ts.den;
@@ -742,25 +777,41 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
   // 小节自然宽度 = 各列下限之和 + 左右小节线留白
   const barNatural = BAR_PADDING * 2 + contentNatural;
 
+  // 行宽：连续视图取容器宽度；页面视图取纸宽减页边距（与窗口无关 → 换行不随窗口变）。
+  // 纸张没有横向滚动条可用，一小节比纸还宽时把整张谱面再缩小到放得下
+  const marginPx = page.marginMm * MM_TO_PX;
+  const paperContentPx = paper ? paper.width * MM_TO_PX - marginPx * 2 : 0;
+  const viewScale = paper ? Math.min(fontScale, paperContentPx / barNatural) : fontScale;
+  const available = paper
+    ? paperContentPx / viewScale
+    : Math.max(240, containerWidth / viewScale - LEFT_MARGIN - RIGHT_MARGIN);
+  const margins = paper
+    ? { left: marginPx / viewScale, right: marginPx / viewScale }
+    : { left: LEFT_MARGIN, right: RIGHT_MARGIN };
+
   const barsPerLine = Math.max(0, Math.round(score.meta.barsPerLine || 0));
   // 每行小节数上限：按可用宽度 / 小节自然宽度，记号内不溢出
   const fitPerLine = Math.max(1, Math.floor(available / barNatural));
-  // 每行小节数：用户设置（不超过上限）或按可用宽度取最大；不超过小节总数
+  // 自动行折：连续视图排满一行；页面视图向下取 4 的倍数——乐句多是 4 小节，
+  // 一行 5 / 7 / 10 小节会把换行甩在乐句中间
+  const autoPerLine = paper && fitPerLine >= 4 ? fitPerLine - (fitPerLine % 4) : fitPerLine;
+  // 每行小节数：用户设置（不超过上限）或自动；不超过小节总数
   const perLine =
-    Math.max(1, Math.min(barsPerLine > 0 ? barsPerLine : fitPerLine, fitPerLine, bars.length));
+    Math.max(1, Math.min(barsPerLine > 0 ? barsPerLine : autoPerLine, fitPerLine, bars.length));
 
-  // 1) 切行：每行固定小节数（用户设置或按可用宽度），小节宽度按行内宽度平分
+  // 1) 切行：每行固定小节数（用户设置或按可用宽度），遇到手动断点提前断行
   const groups: number[][] = [];
-  for (let i = 0; i < bars.length; i += perLine) {
-    const group: number[] = [];
-    const end = Math.min(i + perLine, bars.length);
-    for (let j = i; j < end; j += 1) group.push(j);
-    groups.push(group);
-  }
+  bars.forEach((bar, i) => {
+    const group = groups[groups.length - 1];
+    if (!group || group.length >= perLine || bar.breakBefore) groups.push([i]);
+    else group.push(i);
+  });
 
-  // 小节宽度：行宽度按每行小节数平分（每行内小节宽度相同）
+  // 小节宽度：行宽度按**最长一行**的小节数平分（全曲小节宽度相同）。不能按 perLine 分：
+  // 用户把每一行都手动断成 2 小节时，按 4 分就整篇只占左半边
   // 窄容器内（小节自然宽度超过可用时）小节内不记号内溢出 → 允许横向滚动
-  const barWidth = Math.max(available / perLine, barNatural);
+  const longest = groups.reduce((acc, g) => Math.max(acc, g.length), 1);
+  const barWidth = Math.max(available / longest, barNatural);
   // 拍份列宽：小节内容宽度按各列自然下限等比放大（记号盒宽与时值成正比），
   // 全曲共用同一套 → 同一拍在整页每一行、每一小节都落在同一横向位置
   const contentWidth = barWidth - BAR_PADDING * 2;
@@ -925,6 +976,7 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
     systems.push({
       index: systems.length,
       startBarIndex: group[0],
+      breakBefore: s > 0 ? bars[group[0]].breakBefore : undefined,
       barSlots,
       blocks,
       barlines,
@@ -1051,20 +1103,72 @@ export function layoutScore(score: Score, containerWidth: number): LayoutResult 
   }
 
   const maxWidth = systems.reduce((acc, s) => Math.max(acc, s.width), 0);
-  const pageWidth = maxWidth + LEFT_MARGIN + RIGHT_MARGIN;
+  const pageWidth = paper ? (paper.width * MM_TO_PX) / viewScale : maxWidth + LEFT_MARGIN + RIGHT_MARGIN;
   // 页眉（歌曲信息）占一条带，谱表整体从 header.height 起排；页眉宽度取整页宽度，
   // 于是标题居中于谱面、左右栏分别贴左右边距（与图例的歌本版式一致）
-  const header = layoutHeader(score, pageWidth);
-  const totalHeight = systems.reduce((acc, s) => acc + s.height, 0) + Math.max(0, systems.length - 1) * SYSTEM_GAP;
+  const header = layoutHeader(score, pageWidth, margins);
+
+  // 6) 分页：连续视图（与长图）是一页到底。header.height 已含顶部留白 HEADER_TOP_PAD，
+  //    页面视图的顶部留白由页边距负责，所以把这一份扣掉
+  const marginY = marginPx / viewScale;
+  const headerY = paper ? marginY - HEADER_TOP_PAD : 0;
+  const bottomPad = paper ? marginY : SCORE_BOTTOM_PAD;
+  const pageHeight =
+    paper && !options.continuous ? (paper.height * MM_TO_PX) / viewScale : Number.POSITIVE_INFINITY;
+  const pages = paginate(systems, headerY + header.height, marginY, pageHeight - bottomPad).map(
+    (placed, index): PageLayout => ({ index, systems: placed, headerY: index === 0 ? headerY : null, pageNumber: null }),
+  );
+  if (pages.length > 1) {
+    for (const p of pages) {
+      p.pageNumber = {
+        text: `${p.index + 1} / ${pages.length}`,
+        x: pageWidth / 2,
+        y: pageHeight - bottomPad / 2,
+        fontSize: PAGE_NUMBER_FONT_SIZE,
+      };
+    }
+  }
+  const last = pages[0].systems[pages[0].systems.length - 1];
 
   return {
     systems,
     header,
+    pages,
+    marginLeft: margins.left,
     width: pageWidth,
-    // header.height 已含顶部留白；末尾 12 是谱面底部留白
-    height: header.height + totalHeight + 12,
-    scale: fontScale,
+    height: Number.isFinite(pageHeight) ? pageHeight : last.y + last.system.height + bottomPad,
+    paged: paper !== null,
+    scale: viewScale,
   };
+}
+
+/**
+ * 把谱行逐行码进页面：放不下或手动换页就换页，谱行不拆开。
+ * @param firstTop 第一页谱表的起始 y（页眉之下）
+ * @param top 其余各页的起始 y（上页边距）
+ * @param bottom 谱行底边的下限（下页边距）；连续视图传 Infinity（没有页，手动换页只当换行）
+ */
+export function paginate(
+  systems: SystemLayout[],
+  firstTop: number,
+  top: number,
+  bottom: number,
+): PageLayout['systems'][] {
+  const pages: PageLayout['systems'][] = [[]];
+  let y = firstTop;
+  for (const system of systems) {
+    const current = pages[pages.length - 1];
+    const full = y + system.height > bottom + 1e-6;
+    const manual = system.breakBefore === 'page' && Number.isFinite(bottom);
+    // 一行比整页还高时也得放下（空页不再换页），否则会无限开新页
+    if (current.length > 0 && (full || manual)) {
+      pages.push([]);
+      y = top;
+    }
+    pages[pages.length - 1].push({ system, y });
+    y += system.height + SYSTEM_GAP;
+  }
+  return pages;
 }
 
 function findPrevNote(bars: Bar[], barIndex: number, eventIndex: number) {
