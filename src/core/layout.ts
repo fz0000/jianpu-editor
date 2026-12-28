@@ -1098,10 +1098,11 @@ function collectNotes(bars: Bar[]): NoteRef[] {
 /**
  * 圆滑线分组：组内第一个音之后的每个音只要标记了 slur，就并入同一组。
  * 因此连续标记三个、四个……音符会得到一条覆盖整组的弧线。
+ * 导出 MusicXML（`musicxml/export.ts`）用同一条规则决定 `<slur>` 的起止，所以导出并泛型化。
  */
-function slurGroups(notes: NoteRef[]): NoteRef[][] {
-  const groups: NoteRef[][] = [];
-  let current: NoteRef[] = [];
+export function slurGroups<T extends { note: NoteEvent }>(notes: T[]): T[][] {
+  const groups: T[][] = [];
+  let current: T[] = [];
   for (const ref of notes) {
     if (current.length > 0 && ref.note.slur) {
       current.push(ref);

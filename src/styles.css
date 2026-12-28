@@ -755,6 +755,19 @@ select.input {
   white-space: pre-line;
 }
 
+/* 「导入 MusicXML」：导入时丢掉 / 改动的内容逐条列出 */
+.dialog-warnings {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dialog-warnings:empty {
+  display: none;
+}
+
 .track-list {
   display: flex;
   flex-direction: column;
