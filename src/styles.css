@@ -456,6 +456,28 @@ select.input {
   gap: 14px;
 }
 
+/* 页面视图：灰底上一张张白纸。放大到比谱面区还宽时容器要跟着撑开，
+   否则居中会把左半张纸甩到滚不到的地方 */
+.score-scroll.is-paged {
+  background: #dfe3e9;
+}
+
+.score-scroll.is-paged .score-page {
+  align-items: center;
+  width: max-content;
+  min-width: 100%;
+}
+
+.score-scroll.is-paged .jp-score {
+  flex: none;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(15, 23, 42, 0.22);
+}
+
+.jp-score .jp-page-number {
+  fill: #666666;
+}
+
 /* 页眉（标题 / 演唱 / 词曲作者 / 调号拍号速度）画在谱面 SVG 里，
    编辑器、导出 SVG / PNG、打印共用同一份版式；文字样式见下方 .jp-title 等 */
 
@@ -620,6 +642,26 @@ select.input {
   animation: jp-caret-blink 1s steps(1, end) infinite;
 }
 
+/* 手动换行 / 换页的标记（只在编辑器里画，见 ui/scoreView.ts） */
+.jp-break {
+  cursor: pointer;
+}
+
+.jp-break > path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  opacity: 0.55;
+}
+
+.jp-break-hit {
+  fill: transparent;
+}
+
+.jp-break:hover > path {
+  opacity: 1;
+}
+
 @keyframes jp-caret-blink {
   50% {
     opacity: 0.15;
@@ -638,6 +680,47 @@ select.input {
   border-top: 1px solid var(--border);
   color: var(--text-dim);
   font-size: 12px;
+}
+
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.zoom-control {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.zoom-control[hidden] {
+  display: none;
+}
+
+.zoom-btn {
+  min-width: 24px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: var(--panel-2);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.zoom-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* ---------------- 对话框 ---------------- */
@@ -1010,15 +1093,17 @@ select.input {
   }
 }
 
-/* ---------------- 打印（A4） ---------------- */
-@page {
-  size: A4 portrait;
-  margin: 14mm;
-}
-
+/* ---------------- 打印 ----------------
+   打印时 ScoreView 已换成分页版式（每页一个 SVG，页边距排在 SVG 里），
+   @page 的纸张尺寸由它按当前页面设置写进 <style id="print-page-rule"> */
 @media print {
   :root {
     --bg: #ffffff;
+  }
+
+  html,
+  body {
+    height: auto;
   }
 
   body {
@@ -1057,14 +1142,26 @@ select.input {
     padding: 0;
   }
 
-  .jp-score {
-    width: 100%;
-    height: auto;
+  .score-scroll.is-paged {
+    background: none;
   }
 
-  .jp-system {
+  .score-scroll.is-paged .score-page {
+    display: block;
+    width: auto;
+  }
+
+  /* 高度略小于整页：换算误差哪怕超出一点点，浏览器也会在每页后面多吐一张白纸 */
+  .score-scroll.is-paged .jp-score {
+    width: var(--page-w);
+    height: calc(var(--page-h) - 0.2mm);
+    box-shadow: none;
     break-inside: avoid;
-    page-break-inside: avoid;
+    break-after: page;
+  }
+
+  .score-scroll.is-paged .jp-score:last-child {
+    break-after: auto;
   }
 }
 

@@ -13,7 +13,8 @@ export const ACCIDENTAL_W = 8;
 export const ACCIDENTAL_UP = 11;
 export const DOTTED_DOT_W = 7;
 export const DOTTED_DOT_DX = 5;
-export const BAR_PADDING = 4;
+/** 小节线到首尾记号的距离：要放得下反复线的小圆点（render.ts 画到小节线外 6.2） */
+export const BAR_PADDING = 8;
 export const BEAT_SLOT_W = DIGIT_W;
 /**
  * 长时值音符（二分 / 全音符）每根延长线（横线）至少占的拍份宽度。
@@ -46,6 +47,10 @@ export const LYRIC_CLEARANCE = 8;
  */
 export const LYRIC_CJK_W = LYRIC_FONT_SIZE;
 export const LYRIC_LATIN_W = LYRIC_FONT_SIZE * 0.55;
+/** 拍内短音符之间至少留的缝：十六分、三十二分没有歌词撑开时，数字会一个贴一个 */
+export const NOTE_GAP = 2;
+/** 相邻两个音符的音节之间至少留的缝 */
+export const LYRIC_GAP = 4;
 const CJK_RANGE =
   /[\u2E80-\u303F\u3040-\u30FF\u3130-\u318F\u31C0-\u31EF\u31F0-\u31FF\u3200-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFF60\uFFE0-\uFFEF]/;
 
@@ -53,7 +58,7 @@ const CJK_RANGE =
 const LATIN_RATIO = 0.55;
 
 /**
- * 记号墨迹相对「数字中心」的左半宽（排版层算相邻记号的最小中心距，见 layout.ts columnMins）。
+ * 记号墨迹相对「数字中心」的左半宽（排版层算相邻记号的最小中心距，见 layout.ts centerGap）。
  * 数字宽 DIGIT_W；歌词音节居中落在数字下方，音节比数字宽时向两侧长出，故取半个音节宽。
  */
 export function inkHalfLeft(lyricW: number): number {
@@ -132,6 +137,8 @@ export function lyricBaseline(underlines: number, dotsBelow: number): number {
 
 export const SYSTEM_GAP = 30;
 export const SYSTEM_TOP_PAD = 14;
+/** 连续视图谱面底部的留白（页面视图用纸张的下页边距） */
+export const SCORE_BOTTOM_PAD = 12;
 export const LEFT_MARGIN = 36;
 export const RIGHT_MARGIN = 14;
 /**
@@ -146,6 +153,8 @@ export const BARLINE_LYRIC_GAP = 4;
 export const TRIPLET_UP = 19;
 export const ARC_LIFT = 12;
 export const BAR_NUMBER_FONT = 12;
+/** 谱行顶边到小节首记号墨迹顶端的最小距离：小节号占着上面这一条 */
+export const BAR_NUMBER_CLEARANCE = 20;
 
 /**
  * 页眉（歌曲信息）度量：自上而下三行 —— 标题独占一行（居中 + 字距），
@@ -176,6 +185,8 @@ export const HEADER_BLOCK_GAP = 16;
 export const HEADER_SIDE_GAP = 14;
 /** 页眉带与第一行谱表之间的间距 */
 export const HEADER_BOTTOM_PAD = 18;
+/** 页码（页面视图、两页以上时画在下页边距里） */
+export const PAGE_NUMBER_FONT_SIZE = 12;
 
 /**
  * 谱面字号档位（数字「1-7」的字号，SVG 用户单位）；FONT_SIZE = 30 为标准档。

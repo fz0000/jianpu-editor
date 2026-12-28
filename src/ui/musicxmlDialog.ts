@@ -23,6 +23,9 @@ const PREVIEW_FALLBACK_WIDTH = 720;
 const TONIC_FROM_SCORE = '';
 /** 「不导入歌词」选项的值 */
 const NO_LYRICS = '__none__';
+/** 「换行」下拉的两个值 */
+const BREAKS_KEEP = 'keep';
+const BREAKS_AUTO = 'auto';
 
 /**
  * 「导入 MusicXML」对话框。比 MIDI 导入轻：MusicXML 已经分好小节、写明了时值，
@@ -73,6 +76,13 @@ export function openMusicXmlDialog(
   );
   const verseSelect = makeSelect([]);
   const tonicSelect = makeSelect([]);
+  const breakSelect = makeSelect(
+    [
+      { value: BREAKS_AUTO, label: '自动换行' },
+      { value: BREAKS_KEEP, label: `按乐谱的换行 / 换页（${analysis.breakCount} 处）` },
+    ],
+    analysis.keepBreaks ? BREAKS_KEEP : BREAKS_AUTO,
+  );
   const titleInput = makeTextInput(analysis.title || fileTitle, '乐曲标题');
   const tempoInput = makeNumberInput(analysis.tempo, 20, 300);
 
@@ -104,6 +114,7 @@ export function openMusicXmlDialog(
     fieldRow('速度 BPM', tempoInput),
     fieldRow('标题', titleInput),
   );
+  if (analysis.breakCount > 0) options.append(fieldRow('换行', breakSelect));
   dialog.body.appendChild(options);
 
   const previewLabel = document.createElement('div');
@@ -126,6 +137,7 @@ export function openMusicXmlDialog(
       verse: verseSelect.disabled || verseSelect.value === NO_LYRICS ? null : verseSelect.value,
       tonic: tonicSelect.value || undefined,
       title: titleInput.value,
+      breaks: breakSelect.value === BREAKS_KEEP,
       tempo: Math.max(20, Math.min(300, Math.round(Number(tempoInput.value) || analysis.tempo))),
     };
   }
@@ -166,7 +178,7 @@ export function openMusicXmlDialog(
     syncPartControls();
     refreshPreview();
   });
-  for (const control of [verseSelect, tonicSelect, tempoInput, titleInput]) {
+  for (const control of [verseSelect, tonicSelect, tempoInput, titleInput, breakSelect]) {
     control.addEventListener('change', refreshPreview);
   }
 

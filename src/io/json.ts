@@ -1,6 +1,7 @@
 import { defaultMeta, makeBar, makeDash, makeNote, makeRest, type Bar, type Duration, type Score, type ScoreEvent } from '../core/model';
 import { parseTonic, formatTonic } from '../core/constants';
 import { DEFAULT_FONT_SIZE, snapFontSize } from '../core/metrics';
+import { normalizePage } from '../core/page';
 import type { Tonic } from '../core/model';
 
 const DURATIONS: Duration[] = [1, 2, 4, 8, 16, 32];
@@ -23,6 +24,10 @@ function asString(v: unknown, fallback = ''): string {
 function asBarline(v: unknown): Bar['left'] {
   const s = asString(v, 'normal');
   return s === 'none' || s === 'repeat-start' || s === 'repeat-end' || s === 'final' ? s : 'normal';
+}
+
+function asBreak(v: unknown): Bar['breakBefore'] {
+  return v === 'line' || v === 'page' ? v : undefined;
 }
 
 /** 兼容两种写法：`"tonic": "C"` 或 `"tonic": { "letter": "C", "accidental": "natural" }` */
@@ -93,6 +98,8 @@ export function deserializeScore(text: string): Score {
     const bar = makeBar(events, asBarline(b.left), asBarline(b.right));
 
     if (typeof b.id === 'string' && b.id) bar.id = b.id;
+    const breakBefore = asBreak(b.breakBefore);
+    if (breakBefore) bar.breakBefore = breakBefore;
     return bar;
   });
 
@@ -114,6 +121,7 @@ export function deserializeScore(text: string): Score {
     showLyrics: metaRaw.showLyrics !== false,
     showBarNumbers: metaRaw.showBarNumbers !== false,
     barsPerLine: Math.max(0, Math.min(32, Math.round(asNumber(metaRaw.barsPerLine, 0)))),
+    page: normalizePage(metaRaw.page),
   };
 
   if (bars.length === 0) bars.push(makeBar([]));
